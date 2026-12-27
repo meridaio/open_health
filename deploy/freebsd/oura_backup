@@ -1,0 +1,66 @@
+#!/bin/sh
+#
+# PROVIDE: oura_backup
+# REQUIRE: NETWORKING SYSLOG
+# KEYWORD: shutdown
+#
+# Add the following lines to /etc/rc.conf to enable oura_backup:
+#
+# oura_backup_enable="YES"
+# oura_backup_run_user="ourabackup"
+# oura_backup_data_dir="/var/db/oura-backup"
+# oura_backup_bind="0.0.0.0:8443"
+# oura_backup_retain="90"
+# Optional: bring your own local-CA signed PEM cert chain + private key
+# oura_backup_tls_cert="/usr/local/etc/ssl/oura-backup.fullchain.pem"
+# oura_backup_tls_key="/usr/local/etc/ssl/oura-backup.key.pem"
+
+. /etc/rc.subr
+
+name="oura_backup"
+rcvar="oura_backup_enable"
+
+load_rc_config $name
+
+# Note: intentionally NOT named `oura_backup_user` because rc.subr treats
+# `${name}_user` specially and drops privileges BEFORE running `daemon`, which
+# would prevent `daemon` from writing /var/run/oura_backup.pid or using `-u`.
+: ${oura_backup_enable:="NO"}
+: ${oura_backup_run_user:="ourabackup"}
+: ${oura_backup_run_group:="ourabackup"}
+: ${oura_backup_data_dir:="/var/db/oura-backup"}
+: ${oura_backup_bind:="0.0.0.0:8443"}
+: ${oura_backup_retain:="90"}
+: ${oura_backup_tls_cert:=""}
+: ${oura_backup_tls_key:=""}
+: ${oura_backup_bin:="/usr/local/bin/oura-backup-server"}
+: ${oura_backup_log:="/var/log/oura_backup.log"}
+
+pidfile="/var/run/${name}.pid"
+procname="${oura_backup_bin}"
+command="/usr/sbin/daemon"
+
+_tls_args=""
+if [ -n "${oura_backup_tls_cert}" ] && [ -n "${oura_backup_tls_key}" ]; then
+    _tls_args="--tls-cert ${oura_backup_tls_cert} --tls-key ${oura_backup_tls_key}"
+fi
+
+# `-p` records the child `oura-backup-server` PID (matching `procname`), so
+# `service oura_backup status` and `stop` target the actual server process.
+command_args="-f -p ${pidfile} -o ${oura_backup_log} -u ${oura_backup_run_user} \
+  ${oura_backup_bin} serve \
+  --data-dir ${oura_backup_data_dir} \
+  --bind ${oura_backup_bind} \
+  --retain ${oura_backup_retain} ${_tls_args}"
+
+start_precmd="oura_backup_prestart"
+
+oura_backup_prestart()
+{
+    install -d -o "${oura_backup_run_user}" -g "${oura_backup_run_group}" -m 0700 "${oura_backup_data_dir}"
+    touch "${oura_backup_log}"
+    chown "${oura_backup_run_user}:${oura_backup_run_group}" "${oura_backup_log}"
+    chmod 0640 "${oura_backup_log}"
+}
+
+run_rc_command "$1"

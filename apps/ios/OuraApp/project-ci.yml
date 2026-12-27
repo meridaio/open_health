@@ -37,7 +37,7 @@ targets:
         SWIFT_EMIT_LOC_STRINGS: YES
         STRING_CATALOG_GENERATE_SYMBOLS: YES
         TARGETED_DEVICE_FAMILY: "1"   # iPhone-only (target-level, overrides xcodegen's 1,2 default)
-        OTHER_LDFLAGS: [-lsqlite3]
+        OTHER_LDFLAGS: [-lsqlite3, -lz]
     sources:
       - path: OuraApp.swift
       - path: Models.swift
@@ -60,10 +60,18 @@ targets:
       - path: CrashCatch.h
       - path: Diagnostics.swift
       - path: HealthExport.swift
+      - path: WorkoutStore.swift
+      - path: RunRecorder.swift
+      - path: WorkoutsView.swift
+      - path: BackupManager.swift
+      - path: BackupSettingsView.swift
       - path: ../generated/oura_core.swift
       - path: Assets.xcassets
     dependencies:
       - sdk: HealthKit.framework
+      - sdk: CoreLocation.framework
+      - sdk: MapKit.framework
+      - sdk: Network.framework
       - framework: ../OuraCore.xcframework
         embed: false
 

@@ -387,6 +387,11 @@ double uniffi_oura_core_fn_func_rmssd(RustBuffer ibi_ms, RustCallStatus *_Nonnul
 RustBuffer uniffi_oura_core_fn_func_summary_json(RustBuffer db_path, int64_t tz_offset, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OURA_CORE_FN_FUNC_WORKOUT_RING_METRICS_JSON
+#define UNIFFI_FFIDEF_UNIFFI_OURA_CORE_FN_FUNC_WORKOUT_RING_METRICS_JSON
+RustBuffer uniffi_oura_core_fn_func_workout_ring_metrics_json(RustBuffer db_path, double start_unix, double end_unix, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_FFI_OURA_CORE_RUSTBUFFER_ALLOC
 #define UNIFFI_FFIDEF_FFI_OURA_CORE_RUSTBUFFER_ALLOC
 RustBuffer ffi_oura_core_rustbuffer_alloc(uint64_t size, RustCallStatus *_Nonnull out_status
@@ -730,6 +735,12 @@ uint16_t uniffi_oura_core_checksum_func_rmssd(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OURA_CORE_CHECKSUM_FUNC_SUMMARY_JSON
 #define UNIFFI_FFIDEF_UNIFFI_OURA_CORE_CHECKSUM_FUNC_SUMMARY_JSON
 uint16_t uniffi_oura_core_checksum_func_summary_json(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OURA_CORE_CHECKSUM_FUNC_WORKOUT_RING_METRICS_JSON
+#define UNIFFI_FFIDEF_UNIFFI_OURA_CORE_CHECKSUM_FUNC_WORKOUT_RING_METRICS_JSON
+uint16_t uniffi_oura_core_checksum_func_workout_ring_metrics_json(void
     
 );
 #endif

@@ -452,6 +452,20 @@ struct SyncView: View {
                 Text(appVersion).font(Obs.mono(11)).foregroundStyle(Obs.muted)
             }
             VStack(spacing: 0) {
+                NavigationLink {
+                    BackupSettingsView(ring: ring, onRestored: onReset, onKeyRestored: { restored in
+                        key = restored
+                    })
+                } label: {
+                    SupportRowLabel(icon: "externaldrive.connected.to.line.below",
+                                    title: "Home server backup",
+                                    detail: BackupManager.shared.config.isConfigured
+                                        ? (BackupManager.shared.statusMessage.isEmpty ? "LAN backup & restore (FreeBSD)" : BackupManager.shared.statusMessage)
+                                        : "Configure your FreeBSD server",
+                                    trailing: "chevron.right")
+                }
+                .buttonStyle(.plain)
+                SupportDivider()
                 SupportRow(icon: "arrow.down.doc", title: "Export data",
                            detail: ring.exportStatus ?? "One file with every synced event",
                            disabled: ring.busy || ring.exportStatus != nil) {
@@ -808,6 +822,11 @@ struct RootView: View {
     @State private var showSync = false
     @State private var showProfile = false
     @State private var showSleepDebt = false
+    @State private var showRunRecorder = false
+    @State private var showSwimLog = false
+    @State private var showAllWorkouts = false
+    @State private var selectedWorkout: PersonalWorkout?
+    @State private var personalWorkouts: [PersonalWorkout] = []
     @State private var vital: VitalKind?
     @State private var loadGeneration = 0
     @State private var isRefreshingSummary = false
@@ -852,6 +871,10 @@ struct RootView: View {
             }
         }
         .fullScreenCover(item: $report) { sel in if let s { DayReportView(s: s, day: sel.day, tab: sel.sleep ? .sleep : .activity) } }
+        .fullScreenCover(isPresented: $showRunRecorder) { RunRecorderView() }
+        .sheet(isPresented: $showSwimLog) { SwimLogSheet() }
+        .sheet(isPresented: $showAllWorkouts) { WorkoutsListView() }
+        .sheet(item: $selectedWorkout) { w in NavigationStack { WorkoutDetailView(workout: w) } }
         .sheet(isPresented: $showAllDays) { if let s { AllDaysView(s: s) } }
         .onAppear(perform: applyLaunchArguments)
         .sheet(isPresented: $showSync) {
@@ -867,13 +890,18 @@ struct RootView: View {
         .onAppear {
             // A cached summary makes launch immediate; this forced load replaces it
             // with SQLite + model output without blanking the existing Today card.
+            reloadWorkouts()
             requestAutomaticSync()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: WorkoutStore.didChangeNotification)) { _ in
+            reloadWorkouts()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
             requestAutomaticSync()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
+                reloadWorkouts()
                 requestAutomaticSync()
             } else if phase == .background {
                 WorkCoordinator.shared.invalidateAnalysis()
@@ -881,8 +909,13 @@ struct RootView: View {
         }
     }
 
+    private func reloadWorkouts() {
+        personalWorkouts = WorkoutStore.shared.list(limit: 50)
+    }
+
     // re-read the DB after a sync brought in new events
     private func reload() {
+        reloadWorkouts()
         load(force: true, clearCurrent: true)
     }
 
@@ -907,6 +940,7 @@ struct RootView: View {
     private func refreshAfterSync(_ report: SyncReport) {
         guard report.inserted > 0 else { return }
         load(force: true, clearCurrent: false)
+        BackupManager.shared.triggerAutoBackupIfHome(reason: "ring sync")
     }
 
     private func requestAutomaticSync() {
@@ -915,8 +949,11 @@ struct RootView: View {
         automaticSyncRequested = true
         Task {
             defer { automaticSyncRequested = false }
-            _ = await ring.syncAutomaticallyIfNeeded()
+            let report = await ring.syncAutomaticallyIfNeeded()
             if WorkCoordinator.shared.available { load(force: true, clearCurrent: false) }
+            if let report, report.inserted > 0 {
+                BackupManager.shared.triggerAutoBackupIfHome(reason: "auto ring sync")
+            }
         }
     }
 
@@ -1058,6 +1095,14 @@ struct RootView: View {
 
                     if let err = s.error {
                         ObsTag("no data"); Text(err).font(Obs.mono(13)).foregroundStyle(Obs.bad)
+                        ObsRule()
+                        WorkoutsHomeSection(
+                            workouts: personalWorkouts,
+                            onStartRun: { showRunRecorder = true },
+                            onLogSwim: { showSwimLog = true },
+                            onOpenAll: { showAllWorkouts = true },
+                            onSelect: { selectedWorkout = $0 }
+                        )
                     } else {
                         // digest headline
                         if let d = s.digest {
@@ -1087,6 +1132,16 @@ struct RootView: View {
                                       onSleep: { report = ReportSel(day: day, sleep: true) },
                                       onActivity: { report = ReportSel(day: day, sleep: false) })
                         }
+
+                        // runs & swims — GPS runs (phone + ring) and ring-only swims
+                        ObsRule()
+                        WorkoutsHomeSection(
+                            workouts: personalWorkouts,
+                            onStartRun: { showRunRecorder = true },
+                            onLogSwim: { showSwimLog = true },
+                            onOpenAll: { showAllWorkouts = true },
+                            onSelect: { selectedWorkout = $0 }
+                        )
 
                         // vitals
                         ObsRule()
