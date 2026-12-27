@@ -11,7 +11,7 @@ zfs create -o mountpoint=/var/db/oura-backup -o compression=off -o atime=off zro
 # Optional: enable automatic immutable ZFS snapshots (e.g. via sysutils/zfs-periodic or sanoid)
 ```
 
-*(Files are already gzip-compressed on the phone, so `compression=off` avoids redundant work while ZFS snapshots give you immutable rollback history. Explicitly setting `mountpoint=/var/db/oura-backup` ensures the vault actually writes inside the ZFS dataset.)*
+*(Files are already gzip-compressed on the phone, so `compression=off` avoids redundant work while ZFS snapshots give you immutable rollback history. Explicitly setting `mountpoint=/var/db/oura-backup` ensures the vault actually writes inside the ZFS dataset. Note: if you enable automatic ZFS snapshots and set a ZFS quota, leave headroom — ZFS snapshots retain deleted file blocks until older ZFS snapshots expire.)*
 
 ## 2. Build the Binary on FreeBSD
 

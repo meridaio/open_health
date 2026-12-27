@@ -546,3 +546,109 @@ async fn unauthenticated_huge_upload_rejected_before_body_read_and_idle_conn_clo
     server_task.abort();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn full_disk_prunes_one_snapshot_at_a_time_during_uncompressed_verify() {
+    use oura_backup_server::storage::UploadHeaders;
+
+    let root = tmp_dir("full_disk_enospc");
+    // Build a realistic SQLite DB whose uncompressed size is larger than its gzipped size.
+    let (sample_gz, _, _) = make_sample_db_gz(&root, 40);
+    let raw_len: u64 = {
+        let mut dec = flate2::read::GzDecoder::new(sample_gz.as_slice());
+        let mut sink = Vec::new();
+        std::io::Read::read_to_end(&mut dec, &mut sink).unwrap();
+        sink.len() as u64
+    };
+    let gz_len = sample_gz.len() as u64;
+    assert!(raw_len > gz_len * 2, "uncompressed DB should be much larger than gzipped");
+
+    // Budget sized so ~5 compressed snapshots + 1 uncompressed verification copy fit,
+    // and the 6th+ uploads hit ENOSPC specifically during `decompress_and_verify`.
+    let budget = gz_len * 5 + raw_len + 4096;
+    let store = BackupStore::new(root.clone(), 90)
+        .unwrap()
+        .with_disk_budget_bytes(budget);
+
+    for i in 1..=12 {
+        let (gz, gz_sha, db_sha) = make_sample_db_gz(&root, 40 + (i % 3));
+        let meta = store
+            .store_backup(
+                &gz,
+                UploadHeaders {
+                    expected_sha256: Some(gz_sha),
+                    expected_db_sha256: Some(db_sha),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("upload #{i} failed on constrained disk: {e}"));
+        assert_eq!(meta.event_count, 2);
+    }
+
+    // Must have pruned one-at-a-time instead of wiping everything down to 1 snapshot.
+    let retained = store.list_snapshots().unwrap();
+    assert!(
+        retained.len() >= 4,
+        "expected >= 4 snapshots retained after one-at-a-time ENOSPC pruning, got {}",
+        retained.len()
+    );
+    assert!(retained.len() < 12, "expected old snapshots to be pruned");
+
+    // No leaked files in `.staging/`.
+    let staging_files: Vec<_> = std::fs::read_dir(root.join("snapshots/.staging"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert!(staging_files.is_empty(), "leftover staging files: {staging_files:?}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn slow_server_handler_exceeding_idle_timeout_still_completes() {
+    use axum::extract::Extension;
+    use axum::routing::get;
+    use axum::Router;
+    use oura_backup_server::server::{serve_http_with_limits, ConnectionActivity, ServeLimits};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    // Handler sleeps 900ms — 3x longer than the 300ms idle_timeout.
+    let router = Router::new().route(
+        "/v1/slow",
+        get(|activity: Option<Extension<ConnectionActivity>>| async move {
+            let _busy = activity.map(|Extension(a)| a.enter_processing());
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            "processing-complete"
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let limits = ServeLimits {
+        max_connections: 8,
+        handshake_timeout: Duration::from_secs(2),
+        header_read_timeout: Duration::from_millis(500),
+        idle_timeout: Duration::from_millis(300),
+    };
+    let server_task = tokio::spawn(async move {
+        let _ = serve_http_with_limits(listener, router, limits).await;
+    });
+
+    let mut conn = TcpStream::connect(addr).await.unwrap();
+    conn.write_all(b"GET /v1/slow HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(3), conn.read_to_end(&mut response))
+        .await
+        .expect("slow response did not finish in time")
+        .unwrap();
+    let text = String::from_utf8_lossy(&response);
+    assert!(text.starts_with("HTTP/1.1 200 OK"), "unexpected response: {text}");
+    assert!(text.contains("processing-complete"), "missing body: {text}");
+
+    server_task.abort();
+}

@@ -2,13 +2,14 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use anyhow::Result;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -34,6 +35,49 @@ pub const DEFAULT_MAX_CONCURRENT_UPLOADS: usize = 2;
 pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Tracks whether a connection is currently executing server-side handler work (after
+/// the HTTP request body has been fully received) so `IdleTimeoutStream` never cuts
+/// off a client waiting for a slow `PRAGMA quick_check` or disk fsync.
+#[derive(Clone, Default)]
+pub struct ConnectionActivity {
+    processing: Arc<AtomicUsize>,
+    needs_reset: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ConnectionActivity {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn enter_processing(&self) -> ProcessingGuard {
+        self.processing.fetch_add(1, Ordering::AcqRel);
+        ProcessingGuard {
+            processing: Arc::clone(&self.processing),
+            needs_reset: Arc::clone(&self.needs_reset),
+        }
+    }
+
+    pub fn is_processing(&self) -> bool {
+        self.processing.load(Ordering::Acquire) > 0
+    }
+
+    pub fn take_needs_reset(&self) -> bool {
+        self.needs_reset.swap(false, Ordering::AcqRel)
+    }
+}
+
+pub struct ProcessingGuard {
+    processing: Arc<AtomicUsize>,
+    needs_reset: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for ProcessingGuard {
+    fn drop(&mut self) {
+        self.needs_reset.store(true, Ordering::Release);
+        self.processing.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 pub struct AppState {
     pub store: BackupStore,
@@ -153,11 +197,19 @@ async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     }))
 }
 
-async fn list_backups(State(state): State<Arc<AppState>>) -> Response {
+async fn list_backups(
+    State(state): State<Arc<AppState>>,
+    activity: Option<Extension<ConnectionActivity>>,
+) -> Response {
+    let _busy = activity.map(|Extension(a)| a.enter_processing());
     list_from(&state.store)
 }
 
-async fn list_workout_backups(State(state): State<Arc<AppState>>) -> Response {
+async fn list_workout_backups(
+    State(state): State<Arc<AppState>>,
+    activity: Option<Extension<ConnectionActivity>>,
+) -> Response {
+    let _busy = activity.map(|Extension(a)| a.enter_processing());
     list_from(&state.workouts_store)
 }
 
@@ -174,17 +226,21 @@ fn list_from(store: &BackupStore) -> Response {
 
 async fn upload_backup(
     State(state): State<Arc<AppState>>,
+    activity: Option<Extension<ConnectionActivity>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let _busy = activity.map(|Extension(a)| a.enter_processing());
     upload_to(state, false, headers, body).await
 }
 
 async fn upload_workout_backup(
     State(state): State<Arc<AppState>>,
+    activity: Option<Extension<ConnectionActivity>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let _busy = activity.map(|Extension(a)| a.enter_processing());
     upload_to(state, true, headers, body).await
 }
 
@@ -244,15 +300,19 @@ async fn upload_to(
 
 async fn download_backup(
     State(state): State<Arc<AppState>>,
+    activity: Option<Extension<ConnectionActivity>>,
     Path(id): Path<String>,
 ) -> Response {
+    let _busy = activity.map(|Extension(a)| a.enter_processing());
     download_from(state, false, id).await
 }
 
 async fn download_workout_backup(
     State(state): State<Arc<AppState>>,
+    activity: Option<Extension<ConnectionActivity>>,
     Path(id): Path<String>,
 ) -> Response {
+    let _busy = activity.map(|Extension(a)| a.enter_processing());
     download_from(state, true, id).await
 }
 
@@ -312,7 +372,12 @@ async fn download_from(state: Arc<AppState>, is_workouts: bool, id: String) -> R
     }
 }
 
-async fn put_key_bundle(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+async fn put_key_bundle(
+    State(state): State<Arc<AppState>>,
+    activity: Option<Extension<ConnectionActivity>>,
+    body: Bytes,
+) -> Response {
+    let _busy = activity.map(|Extension(a)| a.enter_processing());
     match state.store.save_key_bundle(&body) {
         Ok(()) => {
             tracing::info!(bytes = body.len(), "stored encrypted ring key bundle");
@@ -326,7 +391,11 @@ async fn put_key_bundle(State(state): State<Arc<AppState>>, body: Bytes) -> Resp
     }
 }
 
-async fn get_key_bundle(State(state): State<Arc<AppState>>) -> Response {
+async fn get_key_bundle(
+    State(state): State<Arc<AppState>>,
+    activity: Option<Extension<ConnectionActivity>>,
+) -> Response {
+    let _busy = activity.map(|Extension(a)| a.enter_processing());
     match state.store.load_key_bundle() {
         Ok(Some(bytes)) => {
             let mut resp = Response::new(axum::body::Body::from(bytes));
@@ -351,19 +420,22 @@ async fn get_key_bundle(State(state): State<Arc<AppState>>) -> Response {
 }
 
 /// Async stream wrapper that closes a connection with `TimedOut` after `timeout`
-/// of read/write inactivity (while keeping active large transfers alive).
+/// of read/write inactivity, while suspending the idle timer during server-side
+/// request processing (`ConnectionActivity::is_processing()`).
 pub struct IdleTimeoutStream<S> {
     inner: S,
     timeout: Duration,
     sleep: Pin<Box<Sleep>>,
+    activity: ConnectionActivity,
 }
 
 impl<S> IdleTimeoutStream<S> {
-    pub fn new(inner: S, timeout: Duration) -> Self {
+    pub fn new(inner: S, timeout: Duration, activity: ConnectionActivity) -> Self {
         Self {
             inner,
             timeout,
             sleep: Box::pin(tokio::time::sleep(timeout)),
+            activity,
         }
     }
 
@@ -388,6 +460,15 @@ impl<S: AsyncRead + Unpin> AsyncRead for IdleTimeoutStream<S> {
             }
             Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
             Poll::Pending => {
+                // Never kill the connection while a handler is actively processing
+                // an already-received request (e.g. decompress + PRAGMA quick_check).
+                if self.activity.is_processing() {
+                    self.reset();
+                    return Poll::Pending;
+                }
+                if self.activity.take_needs_reset() {
+                    self.reset();
+                }
                 if self.sleep.as_mut().poll(cx).is_ready() {
                     Poll::Ready(Err(io::Error::new(
                         io::ErrorKind::TimedOut,
@@ -410,12 +491,20 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for IdleTimeoutStream<S> {
         match Pin::new(&mut self.inner).poll_write(cx, buf) {
             Poll::Ready(Ok(n)) => {
                 if n > 0 {
+                    let _ = self.activity.take_needs_reset();
                     self.reset();
                 }
                 Poll::Ready(Ok(n))
             }
             Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
             Poll::Pending => {
+                if self.activity.is_processing() {
+                    self.reset();
+                    return Poll::Pending;
+                }
+                if self.activity.take_needs_reset() {
+                    self.reset();
+                }
                 if self.sleep.as_mut().poll(cx).is_ready() {
                     Poll::Ready(Err(io::Error::new(
                         io::ErrorKind::TimedOut,
@@ -460,9 +549,15 @@ async fn serve_http1_stream<S>(stream: S, peer: SocketAddr, router: Router, limi
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let io = TokioIo::new(IdleTimeoutStream::new(stream, limits.idle_timeout));
-    let service = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
+    let activity = ConnectionActivity::new();
+    let io = TokioIo::new(IdleTimeoutStream::new(
+        stream,
+        limits.idle_timeout,
+        activity.clone(),
+    ));
+    let service = hyper::service::service_fn(move |mut req: hyper::Request<Incoming>| {
         let mut app = router.clone();
+        req.extensions_mut().insert(activity.clone());
         async move { app.call(req).await }
     });
     let mut builder = http1::Builder::new();

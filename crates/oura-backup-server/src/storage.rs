@@ -35,7 +35,12 @@ impl TempFileGuard {
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
         if let Some(p) = self.path.take() {
-            let _ = fs::remove_file(p);
+            let _ = fs::remove_file(&p);
+            for suffix in ["-wal", "-shm", "-journal"] {
+                let mut sidecar = p.as_os_str().to_os_string();
+                sidecar.push(suffix);
+                let _ = fs::remove_file(PathBuf::from(sidecar));
+            }
         }
     }
 }
@@ -88,6 +93,8 @@ pub struct BackupStore {
     subdir: String,
     retain: usize,
     write_lock: Mutex<()>,
+    /// Optional simulated disk quota (bytes) used to deterministically test ENOSPC recovery.
+    disk_budget_bytes: Option<u64>,
 }
 
 impl BackupStore {
@@ -120,7 +127,14 @@ impl BackupStore {
             subdir,
             retain: retain.max(1),
             write_lock: Mutex::new(()),
+            disk_budget_bytes: None,
         })
+    }
+
+    /// Cap simulated available disk space inside `snapshots_dir()` (for ENOSPC tests).
+    pub fn with_disk_budget_bytes(mut self, max_bytes: u64) -> Self {
+        self.disk_budget_bytes = Some(max_bytes);
+        self
     }
 
     pub fn snapshots_dir(&self) -> PathBuf {
@@ -140,6 +154,10 @@ impl BackupStore {
     }
 
     /// Validate, verify SQLite integrity, and atomically commit a gzip-compressed SQLite backup.
+    ///
+    /// Both the uncompressed SQLite staging check and the compressed snapshot write
+    /// recover from `ENOSPC` / `SQLITE_FULL` by pruning **one oldest snapshot at a time**
+    /// (always preserving at least the newest prior good snapshot until the new upload commits).
     pub fn store_backup(
         &self,
         gzip_bytes: &[u8],
@@ -165,32 +183,41 @@ impl BackupStore {
         let nonce = now.subsec_nanos();
         let short_sha = &actual_sha[..12];
 
-        // Decompress into staging & verify SQLite integrity. TempFileGuard guarantees cleanup
-        // on any error (including ENOSPC) so failed uploads never leave disk space trapped.
-        let staged_guard = TempFileGuard::new(
-            self.staging_dir()
-                .join(format!("verify-{created_unix}-{nonce}-{short_sha}.sqlite")),
-        );
-        let report = decompress_and_verify(
-            gzip_bytes,
-            staged_guard.path(),
-            headers.expected_db_sha256.as_deref(),
-        )?;
-        drop(staged_guard);
-
+        // Serialize staging, pruning, and commit under write_lock so ENOSPC recovery
+        // cannot race with another upload.
         let _guard = self.write_lock.lock().expect("write lock poisoned");
-
-        let base_id = format!("{created_unix}-{short_sha}");
         let mut manifest = self.load_manifest_unlocked()?;
 
-        // Free space proactively if we are already at/above retention capacity, while ALWAYS
-        // preserving at least the newest prior good snapshot until the new upload commits.
-        let pre_keep = self.retain.saturating_sub(1).max(1);
-        if manifest.snapshots.len() > pre_keep {
-            self.prune_to_unlocked(&mut manifest, pre_keep);
-            let _ = self.save_manifest_unlocked(&manifest);
-        }
+        // 1. Decompress into staging & verify SQLite integrity. Because the uncompressed
+        //    staging copy is larger than the `.sqlite.gz` file, it is typically the first
+        //    operation to hit ENOSPC on a nearly full disk — prune one oldest snapshot at
+        //    a time until it fits (always keeping >= 1 prior good snapshot).
+        let report = loop {
+            let staged_guard = TempFileGuard::new(
+                self.staging_dir()
+                    .join(format!("verify-{created_unix}-{nonce}-{short_sha}.sqlite")),
+            );
+            let avail_budget = self.available_budget_bytes();
+            match decompress_and_verify(
+                gzip_bytes,
+                staged_guard.path(),
+                headers.expected_db_sha256.as_deref(),
+                avail_budget,
+            ) {
+                Ok(report) => {
+                    drop(staged_guard);
+                    break report;
+                }
+                Err(err) if is_enospc(&err) && manifest.snapshots.len() > 1 => {
+                    drop(staged_guard);
+                    self.prune_one_oldest_unlocked(&mut manifest);
+                    let _ = self.save_manifest_unlocked(&manifest);
+                }
+                Err(err) => return Err(err),
+            }
+        };
 
+        let base_id = format!("{created_unix}-{short_sha}");
         let id = if manifest.snapshots.iter().any(|s| s.id == base_id) {
             format!("{base_id}-{nonce}")
         } else {
@@ -200,15 +227,17 @@ impl BackupStore {
         let final_path = self.snapshots_dir().join(&filename);
         let tmp_gz = self.staging_dir().join(format!("{filename}.tmp"));
 
-        // If the write hits ENOSPC and we still hold >1 historical snapshots, prune down to
-        // keeping only the single newest good snapshot and retry once.
-        if let Err(err) = write_file_atomic(&tmp_gz, &final_path, gzip_bytes) {
-            if is_enospc(&err) && manifest.snapshots.len() > 1 {
-                self.prune_to_unlocked(&mut manifest, 1);
-                let _ = self.save_manifest_unlocked(&manifest);
-                write_file_atomic(&tmp_gz, &final_path, gzip_bytes)?;
-            } else {
-                return Err(err);
+        // 2. Write compressed snapshot atomically, also pruning one oldest snapshot at a
+        //    time if ENOSPC occurs (still preserving at least 1 prior good snapshot).
+        loop {
+            let avail_budget = self.available_budget_bytes();
+            match write_file_atomic_with_budget(&tmp_gz, &final_path, gzip_bytes, avail_budget) {
+                Ok(()) => break,
+                Err(err) if is_enospc(&err) && manifest.snapshots.len() > 1 => {
+                    self.prune_one_oldest_unlocked(&mut manifest);
+                    let _ = self.save_manifest_unlocked(&manifest);
+                }
+                Err(err) => return Err(err),
             }
         }
 
@@ -236,18 +265,29 @@ impl BackupStore {
 
         manifest.version = 1;
         manifest.snapshots.insert(0, meta.clone());
-        self.prune_to_unlocked(&mut manifest, self.retain);
+        while manifest.snapshots.len() > self.retain {
+            self.prune_one_oldest_unlocked(&mut manifest);
+        }
         self.save_manifest_unlocked(&manifest)?;
         Ok(meta)
     }
 
-    fn prune_to_unlocked(&self, manifest: &mut Manifest, keep: usize) {
-        while manifest.snapshots.len() > keep {
-            if let Some(old) = manifest.snapshots.pop() {
-                let old_path = self.snapshots_dir().join(&old.filename);
-                let _ = fs::remove_file(old_path);
-            }
+    /// Delete exactly ONE oldest snapshot from disk and manifest.
+    fn prune_one_oldest_unlocked(&self, manifest: &mut Manifest) -> bool {
+        if let Some(old) = manifest.snapshots.pop() {
+            let old_path = self.snapshots_dir().join(&old.filename);
+            let _ = fs::remove_file(old_path);
+            tracing::warn!(pruned_id = %old.id, remaining = manifest.snapshots.len(), "pruned oldest snapshot");
+            true
+        } else {
+            false
         }
+    }
+
+    fn available_budget_bytes(&self) -> Option<u64> {
+        let max = self.disk_budget_bytes?;
+        let used = unique_bytes_in_dir(&self.snapshots_dir());
+        Some(max.saturating_sub(used))
     }
 
     pub fn list_snapshots(&self) -> Result<Vec<SnapshotMeta>> {
@@ -294,7 +334,7 @@ impl BackupStore {
         let _guard = self.write_lock.lock().expect("write lock poisoned");
         let tmp = self.staging_dir().join("key-bundle.enc.json.tmp");
         let dest = self.key_bundle_path();
-        write_file_atomic(&tmp, &dest, body)?;
+        write_file_atomic_with_budget(&tmp, &dest, body, None)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -328,7 +368,7 @@ impl BackupStore {
     fn save_manifest_unlocked(&self, manifest: &Manifest) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(manifest)?;
         let tmp = self.staging_dir().join("manifest.json.tmp");
-        write_file_atomic(&tmp, &self.manifest_path(), &bytes)
+        write_file_atomic_with_budget(&tmp, &self.manifest_path(), &bytes, None)
     }
 }
 
@@ -340,7 +380,7 @@ pub fn inspect_gzip_backup(path: &Path) -> Result<InspectReport> {
         .unwrap_or_default()
         .as_nanos();
     let staged = TempFileGuard::new(std::env::temp_dir().join(format!("oura-inspect-{now}.sqlite")));
-    decompress_and_verify(&gzip_bytes, staged.path(), None)
+    decompress_and_verify(&gzip_bytes, staged.path(), None, None)
 }
 
 pub fn validate_snapshot_id(id: &str) -> Result<()> {
@@ -359,6 +399,7 @@ fn decompress_and_verify(
     gzip_bytes: &[u8],
     staged_db: &Path,
     expected_db_sha256: Option<&str>,
+    available_budget: Option<u64>,
 ) -> Result<InspectReport> {
     let mut decoder = GzDecoder::new(gzip_bytes);
     let mut out = File::create(staged_db)
@@ -377,6 +418,11 @@ fn decompress_and_verify(
         total += n as u64;
         if total > MAX_DECOMPRESSED_BYTES {
             return Err(anyhow!("decompressed database exceeds safety limit"));
+        }
+        if let Some(budget) = available_budget {
+            if total > budget {
+                return Err(io::Error::from_raw_os_error(28).into());
+            }
         }
         out.write_all(&buf[..n])?;
         hasher.update(&buf[..n]);
@@ -447,7 +493,17 @@ fn table_row_count(conn: &Connection, table: &str) -> i64 {
         .unwrap_or(0)
 }
 
-fn write_file_atomic(tmp_path: &Path, final_path: &Path, data: &[u8]) -> Result<()> {
+fn write_file_atomic_with_budget(
+    tmp_path: &Path,
+    final_path: &Path,
+    data: &[u8],
+    available_budget: Option<u64>,
+) -> Result<()> {
+    if let Some(budget) = available_budget {
+        if data.len() as u64 > budget {
+            return Err(io::Error::from_raw_os_error(28).into());
+        }
+    }
     let mut guard = TempFileGuard::new(tmp_path.to_path_buf());
     let mut f = File::create(tmp_path)
         .with_context(|| format!("creating temp file {}", tmp_path.display()))?;
@@ -487,13 +543,59 @@ fn link_or_copy_atomic(
         return Ok(());
     }
     drop(guard);
-    write_file_atomic(tmp_path, final_path, fallback_data)
+    write_file_atomic_with_budget(tmp_path, final_path, fallback_data, None)
 }
 
 fn is_enospc(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| {
-        cause.downcast_ref::<io::Error>().is_some_and(|io_err| {
-            io_err.kind() == io::ErrorKind::StorageFull || io_err.raw_os_error() == Some(28)
-        })
+        if let Some(io_err) = cause.downcast_ref::<io::Error>() {
+            if io_err.kind() == io::ErrorKind::StorageFull || io_err.raw_os_error() == Some(28) {
+                return true;
+            }
+        }
+        if let Some(rusqlite::Error::SqliteFailure(sqlite_err, _)) =
+            cause.downcast_ref::<rusqlite::Error>()
+        {
+            if sqlite_err.code == rusqlite::ErrorCode::DiskFull {
+                return true;
+            }
+        }
+        false
     })
+}
+
+/// Count unique file bytes inside `dir` (deduplicating hardlinks by inode on Unix so
+/// `latest.sqlite.gz` isn't double-counted).
+fn unique_bytes_in_dir(dir: &Path) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::collections::HashSet;
+        use std::os::unix::fs::MetadataExt;
+        let mut seen = HashSet::new();
+        let mut total = 0u64;
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_file() && seen.insert((meta.dev(), meta.ino())) {
+                        total += meta.len();
+                    }
+                }
+            }
+        }
+        total
+    }
+    #[cfg(not(unix))]
+    {
+        let mut total = 0u64;
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_file() {
+                        total += meta.len();
+                    }
+                }
+            }
+        }
+        total
+    }
 }
