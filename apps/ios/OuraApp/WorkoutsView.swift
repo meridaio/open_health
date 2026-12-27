@@ -85,6 +85,7 @@ struct WorkoutsHomeSection: View {
 
 struct WorkoutListRow: View {
     let workout: PersonalWorkout
+    @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: workout.sport.symbol)
@@ -96,7 +97,7 @@ struct WorkoutListRow: View {
                     Text(workout.sport.label)
                         .font(Obs.mono(13, .medium))
                         .foregroundStyle(Obs.ink)
-                    if let dist = workout.formattedDistance() {
+                    if let dist = workout.formattedDistance(units: units) {
                         Text("· \(dist)")
                             .font(Obs.mono(12, .medium))
                             .foregroundStyle(Obs.ink2)
@@ -112,7 +113,7 @@ struct WorkoutListRow: View {
                     .font(Obs.mono(13, .medium))
                     .foregroundStyle(Obs.ink)
                     .monospacedDigit()
-                if let pace = workout.formattedPace() {
+                if let pace = workout.formattedPace(units: units) {
                     Text(pace)
                         .font(Obs.mono(10))
                         .foregroundStyle(Obs.muted)
@@ -232,7 +233,7 @@ struct WorkoutsListView: View {
 struct RunRecorderView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var recorder = RunRecorder()
-    @State private var metricUnits = true
+    @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
     @State private var showFinishConfirm = false
     @State private var showDiscardConfirm = false
     @State private var runNotes = ""
@@ -247,11 +248,17 @@ struct RunRecorderView: View {
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
     }
 
+    /// Pace per km or per mi, from the recorder's sec/km.
     private func formatPace(_ secPerKm: Double?) -> String {
         guard let spk = secPerKm, spk.isFinite, spk > 0 else { return "–:––" }
-        let adjusted = metricUnits ? spk : spk * 1.609344
-        let m = Int(adjusted) / 60
-        let s = Int(adjusted) % 60
+        return formatSplit(spk * units.metersPerDistanceUnit / 1000)
+    }
+
+    /// A split's duration is already per km or per mi (the recorder splits in the
+    /// active unit), so it's printed as is.
+    private func formatSplit(_ seconds: Double) -> String {
+        let m = Int(seconds) / 60
+        let s = Int(seconds) % 60
         return String(format: "%d:%02d", m, s)
     }
 
@@ -293,32 +300,32 @@ struct RunRecorderView: View {
                     // Primary telemetry grid
                     HStack(spacing: 16) {
                         metricBox(
-                            label: metricUnits ? "DISTANCE (KM)" : "DISTANCE (MI)",
-                            value: String(format: "%.2f", metricUnits ? recorder.distanceMeters / 1000.0 : recorder.distanceMeters / 1609.344)
+                            label: "DISTANCE (\(units.distanceUnit.uppercased()))",
+                            value: String(format: "%.2f", units.distance(recorder.distanceMeters))
                         )
                         metricBox(
-                            label: metricUnits ? "AVG PACE (/KM)" : "AVG PACE (/MI)",
+                            label: "AVG PACE (/\(units.distanceUnit.uppercased()))",
                             value: formatPace(recorder.avgPaceSecPerKm)
                         )
                     }
                     HStack(spacing: 16) {
                         metricBox(
-                            label: metricUnits ? "CURRENT PACE" : "CURRENT PACE",
+                            label: "CURRENT PACE",
                             value: formatPace(recorder.currentPaceSecPerKm)
                         )
                         metricBox(
                             label: "ELEV GAIN",
-                            value: "\(Int(recorder.elevationGainMeters.rounded())) m"
+                            value: units.formatElevation(recorder.elevationGainMeters)
                         )
                     }
 
-                    if !recorder.kmSplits.isEmpty {
+                    if !recorder.splits.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
-                                ForEach(recorder.kmSplits) { split in
+                                ForEach(recorder.splits) { split in
                                     VStack(spacing: 2) {
-                                        Text("KM \(split.index)").font(Obs.mono(9)).foregroundStyle(Obs.muted)
-                                        Text(formatPace(split.durationSeconds))
+                                        Text("\(units.distanceUnit.uppercased()) \(split.index)").font(Obs.mono(9)).foregroundStyle(Obs.muted)
+                                        Text(formatSplit(split.durationSeconds))
                                             .font(Obs.mono(12, .medium)).foregroundStyle(Obs.ink)
                                     }
                                     .padding(.horizontal, 10).padding(.vertical, 6)
@@ -334,7 +341,7 @@ struct RunRecorderView: View {
                     switch recorder.state {
                     case .idle:
                         Button {
-                            recorder.start()
+                            recorder.start(splitMeters: units.metersPerDistanceUnit)
                         } label: {
                             Label("Start run", systemImage: "play.fill")
                                 .font(Obs.mono(16, .semibold))
@@ -390,18 +397,11 @@ struct RunRecorderView: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)
             }
-            .navigationTitle("GPS Run")
+            .navigationTitle("New Run")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { metricUnits.toggle() } label: {
-                        Text(metricUnits ? "km" : "mi")
-                            .font(Obs.mono(12, .medium))
-                            .foregroundStyle(Obs.ink2)
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Close") {
+                    Button("Cancel") {
                         if recorder.state == .idle { dismiss() }
                         else { showDiscardConfirm = true }
                     }
@@ -468,9 +468,11 @@ struct SwimLogSheet: View {
     private static let strokes = ["Freestyle", "Mixed", "Breaststroke", "Backstroke", "Butterfly", "Drills"]
 
     @Environment(\.dismiss) private var dismiss
-    @State private var preset: PoolPreset = .m25
+    @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
+    @State private var preset: PoolPreset = UnitSystem.current.isMetric ? .m25 : .yd25
     @State private var laps: Int = 40
-    @State private var openWaterMeters: Double = 1000
+    /// Open-water distance as typed: meters (metric) or yards (imperial).
+    @State private var openWaterDistance: Double = 1000
     @State private var durationMinutes: Int = 30
     @State private var endTime: Date = Date()
     @State private var stroke: String = "Freestyle"
@@ -481,7 +483,8 @@ struct SwimLogSheet: View {
         if let len = preset.lengthMeters {
             return Double(laps) * len
         }
-        return max(0, openWaterMeters)
+        let perUnit = units.isMetric ? 1.0 : UnitSystem.metersPerYard
+        return max(0, openWaterDistance * perUnit)
     }
 
     private var distanceSummary: String {
@@ -511,9 +514,9 @@ struct SwimLogSheet: View {
                         }
                     } else {
                         HStack {
-                            Text("Distance (m)")
+                            Text(units.isMetric ? "Distance (m)" : "Distance (yd)")
                             Spacer()
-                            TextField("Meters", value: $openWaterMeters, format: .number)
+                            TextField(units.isMetric ? "Meters" : "Yards", value: $openWaterDistance, format: .number)
                                 .keyboardType(.decimalPad)
                                 .multilineTextAlignment(.trailing)
                                 .frame(width: 110)
@@ -544,6 +547,8 @@ struct SwimLogSheet: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Obs.canvas.ignoresSafeArea())
             .navigationTitle("Log swim")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -589,6 +594,7 @@ struct SwimLogSheet: View {
 
 struct WorkoutDetailView: View {
     let workout: PersonalWorkout
+    @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
     @State private var points: [RoutePoint] = []
     @State private var ringMetrics: RingWorkoutMetrics?
     @State private var loadingRing = false
@@ -628,14 +634,14 @@ struct WorkoutDetailView: View {
                 // Session stats
                 VStack(spacing: 10) {
                     ObsStat(label: "duration", value: workout.formattedDuration)
-                    if let dist = workout.formattedDistance() {
+                    if let dist = workout.formattedDistance(units: units) {
                         ObsStat(label: "distance", value: dist)
                     }
-                    if let pace = workout.formattedPace() {
+                    if let pace = workout.formattedPace(units: units) {
                         ObsStat(label: "avg pace", value: pace)
                     }
                     if let elev = workout.elevationGainMeters, elev > 0 {
-                        ObsStat(label: "elevation gain", value: "\(Int(elev.rounded())) m")
+                        ObsStat(label: "elevation gain", value: units.formatElevation(elev))
                     }
                     if let laps = workout.laps {
                         ObsStat(label: "laps", value: "\(laps)")
@@ -689,7 +695,7 @@ struct WorkoutDetailView: View {
                             ObsStat(label: "ring active kcal", value: "\(Int(kcal.rounded())) kcal")
                         }
                         if let temp = m.temp_avg_c {
-                            ObsStat(label: "skin temp", value: String(format: "%.1f °C", temp))
+                            ObsStat(label: "skin temp", value: String(format: "%.1f %@", units.temperature(temp), units.temperatureUnit))
                         }
                         if let cov = m.coverage_pct {
                             ObsStat(label: "ring coverage", value: "\(Int(cov.rounded()))%")

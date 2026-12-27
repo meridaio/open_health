@@ -105,36 +105,37 @@ struct PersonalWorkout: Identifiable, Codable, Equatable {
         return String(format: "%d:%02d", m, s)
     }
 
-    func formattedDistance(metric: Bool = true) -> String? {
+    /// Pool swims keep the pool's own unit (a 25 yd pool is counted in yards whatever
+    /// the setting); runs and open-water swims follow the app-wide unit system.
+    private func swimInYards(_ units: UnitSystem) -> Bool {
+        if let pool = poolLengthMeters { return abs(pool - 22.86) < 0.05 }
+        return !units.isMetric
+    }
+
+    func formattedDistance(units: UnitSystem = .current) -> String? {
         guard let d = distanceMeters, d > 0 else { return nil }
         switch sport {
         case .run:
-            if metric {
-                return String(format: "%.2f km", d / 1000.0)
-            } else {
-                return String(format: "%.2f mi", d / 1609.344)
-            }
+            return String(format: "%.2f %@", units.distance(d), units.distanceUnit)
         case .swim:
-            if let pool = poolLengthMeters, abs(pool - 22.86) < 0.05 {
-                let yards = (d / 0.9144).rounded()
-                return "\(Int(yards)) yd"
+            if swimInYards(units) {
+                return "\(Int((d / UnitSystem.metersPerYard).rounded())) yd"
             }
             return "\(Int(d.rounded())) m"
         }
     }
 
-    func formattedPace(metric: Bool = true) -> String? {
+    func formattedPace(units: UnitSystem = .current) -> String? {
         guard let d = distanceMeters, d > 10, durationSeconds > 1 else { return nil }
         switch sport {
         case .run:
-            let unitMeters = metric ? 1000.0 : 1609.344
-            let secPerUnit = durationSeconds / (d / unitMeters)
+            let secPerUnit = durationSeconds / units.distance(d)
             let m = Int(secPerUnit) / 60
             let s = Int(secPerUnit) % 60
-            return String(format: "%d:%02d /%@", m, s, metric ? "km" : "mi")
+            return String(format: "%d:%02d /%@", m, s, units.distanceUnit)
         case .swim:
-            let isYards = poolLengthMeters.map { abs($0 - 22.86) < 0.05 } ?? false
-            let unitMeters = isYards ? 91.44 : 100.0
+            let isYards = swimInYards(units)
+            let unitMeters = isYards ? 100 * UnitSystem.metersPerYard : 100.0
             let secPer100 = durationSeconds / (d / unitMeters)
             let m = Int(secPer100) / 60
             let s = Int(secPer100) % 60
