@@ -1,34 +1,67 @@
+use std::future::Future;
+use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context as TaskContext, Poll};
+use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use hyper::body::Incoming;
-use hyper_util::rt::{TokioExecutor, TokioIo};
-use hyper_util::server::conn::auto::Builder as AutoBuilder;
+use hyper::server::conn::http1;
+use hyper_util::rt::TokioIo;
 use serde_json::json;
 use subtle::ConstantTimeEq;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
+use tokio::time::{Instant, Sleep};
 use tokio_rustls::TlsAcceptor;
 use tower::Service;
 
 use crate::storage::{BackupStore, UploadHeaders};
+
+/// Default limits for LAN deployment (preventing OOM / fd exhaustion on FreeBSD jails).
+pub const DEFAULT_MAX_CONNECTIONS: usize = 64;
+pub const DEFAULT_MAX_CONCURRENT_UPLOADS: usize = 2;
+pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+pub const DEFAULT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct AppState {
     pub store: BackupStore,
     pub workouts_store: BackupStore,
     pub bearer_token: String,
     pub cert_sha256: Option<String>,
+    pub upload_slots: Arc<Semaphore>,
+}
+
+impl AppState {
+    pub fn new(
+        store: BackupStore,
+        workouts_store: BackupStore,
+        bearer_token: String,
+        cert_sha256: Option<String>,
+    ) -> Self {
+        Self {
+            store,
+            workouts_store,
+            bearer_token,
+            cert_sha256,
+            upload_slots: Arc::new(Semaphore::new(DEFAULT_MAX_CONCURRENT_UPLOADS)),
+        }
+    }
 }
 
 pub fn build_router(state: Arc<AppState>, max_upload_bytes: usize) -> Router {
-    Router::new()
-        .route("/v1/health", get(health))
+    let protected = Router::new()
         .route("/v1/backups", get(list_backups).post(upload_backup))
         .route("/v1/backups/:id", get(download_backup))
         .route(
@@ -37,8 +70,51 @@ pub fn build_router(state: Arc<AppState>, max_upload_bytes: usize) -> Router {
         )
         .route("/v1/workouts/backups/:id", get(download_workout_backup))
         .route("/v1/key-bundle", get(get_key_bundle).put(put_key_bundle))
+        // Body limit applies inside the auth+slot middleware so unauthenticated requests
+        // are rejected with 401 BEFORE any body bytes are read or buffered in memory.
         .layer(DefaultBodyLimit::max(max_upload_bytes))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_bearer_and_upload_slot,
+        ));
+
+    Router::new()
+        .route("/v1/health", get(health))
+        .merge(protected)
         .with_state(state)
+}
+
+/// Runs BEFORE body extraction: validates Bearer token in constant time and caps
+/// concurrent POST/PUT upload buffering so unauthenticated or burst uploads cannot OOM.
+async fn require_bearer_and_upload_slot(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if let Err(resp) = check_auth(req.headers(), &state.bearer_token) {
+        return resp;
+    }
+
+    let is_write = matches!(
+        *req.method(),
+        axum::http::Method::POST | axum::http::Method::PUT
+    );
+    let _permit = if is_write {
+        match state.upload_slots.clone().try_acquire_owned() {
+            Ok(p) => Some(p),
+            Err(_) => {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(json!({ "error": "too many concurrent uploads" })),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        None
+    };
+
+    next.run(req).await
 }
 
 fn check_auth(headers: &HeaderMap, expected: &str) -> Result<(), Response> {
@@ -77,18 +153,15 @@ async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     }))
 }
 
-async fn list_backups(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    list_from(&state.store, &headers, &state.bearer_token)
+async fn list_backups(State(state): State<Arc<AppState>>) -> Response {
+    list_from(&state.store)
 }
 
-async fn list_workout_backups(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    list_from(&state.workouts_store, &headers, &state.bearer_token)
+async fn list_workout_backups(State(state): State<Arc<AppState>>) -> Response {
+    list_from(&state.workouts_store)
 }
 
-fn list_from(store: &BackupStore, headers: &HeaderMap, bearer: &str) -> Response {
-    if let Err(resp) = check_auth(headers, bearer) {
-        return resp;
-    }
+fn list_from(store: &BackupStore) -> Response {
     match store.list_snapshots() {
         Ok(snapshots) => Json(json!({ "snapshots": snapshots })).into_response(),
         Err(e) => (
@@ -121,10 +194,6 @@ async fn upload_to(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Err(resp) = check_auth(&headers, &state.bearer_token) {
-        return resp;
-    }
-
     let upload_headers = UploadHeaders {
         expected_sha256: header_str(&headers, "x-backup-sha256"),
         expected_db_sha256: header_str(&headers, "x-backup-db-sha256"),
@@ -175,30 +244,19 @@ async fn upload_to(
 
 async fn download_backup(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    download_from(state, false, headers, id).await
+    download_from(state, false, id).await
 }
 
 async fn download_workout_backup(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    download_from(state, true, headers, id).await
+    download_from(state, true, id).await
 }
 
-async fn download_from(
-    state: Arc<AppState>,
-    is_workouts: bool,
-    headers: HeaderMap,
-    id: String,
-) -> Response {
-    if let Err(resp) = check_auth(&headers, &state.bearer_token) {
-        return resp;
-    }
-
+async fn download_from(state: Arc<AppState>, is_workouts: bool, id: String) -> Response {
     if id != "latest" {
         if let Err(e) = crate::storage::validate_snapshot_id(&id) {
             return (
@@ -254,14 +312,7 @@ async fn download_from(
     }
 }
 
-async fn put_key_bundle(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if let Err(resp) = check_auth(&headers, &state.bearer_token) {
-        return resp;
-    }
+async fn put_key_bundle(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
     match state.store.save_key_bundle(&body) {
         Ok(()) => {
             tracing::info!(bytes = body.len(), "stored encrypted ring key bundle");
@@ -275,10 +326,7 @@ async fn put_key_bundle(
     }
 }
 
-async fn get_key_bundle(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Err(resp) = check_auth(&headers, &state.bearer_token) {
-        return resp;
-    }
+async fn get_key_bundle(State(state): State<Arc<AppState>>) -> Response {
     match state.store.load_key_bundle() {
         Ok(Some(bytes)) => {
             let mut resp = Response::new(axum::body::Body::from(bytes));
@@ -302,49 +350,215 @@ async fn get_key_bundle(State(state): State<Arc<AppState>>, headers: HeaderMap) 
     }
 }
 
-/// Serve over plain HTTP (for local tests or when fronted by a local reverse proxy).
-pub async fn serve_http(listener: TcpListener, router: Router) -> Result<()> {
-    axum::serve(listener, router)
-        .await
-        .context("HTTP server failed")
+/// Async stream wrapper that closes a connection with `TimedOut` after `timeout`
+/// of read/write inactivity (while keeping active large transfers alive).
+pub struct IdleTimeoutStream<S> {
+    inner: S,
+    timeout: Duration,
+    sleep: Pin<Box<Sleep>>,
 }
 
-/// Serve over HTTPS using `tokio-rustls` (default mode on FreeBSD LAN).
-pub async fn serve_https(
+impl<S> IdleTimeoutStream<S> {
+    pub fn new(inner: S, timeout: Duration) -> Self {
+        Self {
+            inner,
+            timeout,
+            sleep: Box::pin(tokio::time::sleep(timeout)),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.sleep.as_mut().reset(Instant::now() + self.timeout);
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for IdleTimeoutStream<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        match Pin::new(&mut self.inner).poll_read(cx, buf) {
+            Poll::Ready(Ok(())) => {
+                if buf.filled().len() > before {
+                    self.reset();
+                }
+                Poll::Ready(Ok(()))
+            }
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Pending => {
+                if self.sleep.as_mut().poll(cx).is_ready() {
+                    Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "connection idle timeout",
+                    )))
+                } else {
+                    Poll::Pending
+                }
+            }
+        }
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for IdleTimeoutStream<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match Pin::new(&mut self.inner).poll_write(cx, buf) {
+            Poll::Ready(Ok(n)) => {
+                if n > 0 {
+                    self.reset();
+                }
+                Poll::Ready(Ok(n))
+            }
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Pending => {
+                if self.sleep.as_mut().poll(cx).is_ready() {
+                    Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "connection write idle timeout",
+                    )))
+                } else {
+                    Poll::Pending
+                }
+            }
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ServeLimits {
+    pub max_connections: usize,
+    pub handshake_timeout: Duration,
+    pub header_read_timeout: Duration,
+    pub idle_timeout: Duration,
+}
+
+impl Default for ServeLimits {
+    fn default() -> Self {
+        Self {
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
+            header_read_timeout: DEFAULT_HEADER_READ_TIMEOUT,
+            idle_timeout: DEFAULT_IDLE_TIMEOUT,
+        }
+    }
+}
+
+async fn serve_http1_stream<S>(stream: S, peer: SocketAddr, router: Router, limits: ServeLimits)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let io = TokioIo::new(IdleTimeoutStream::new(stream, limits.idle_timeout));
+    let service = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
+        let mut app = router.clone();
+        async move { app.call(req).await }
+    });
+    let mut builder = http1::Builder::new();
+    builder
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(limits.header_read_timeout)
+        .keep_alive(true);
+    if let Err(e) = builder.serve_connection(io, service).await {
+        tracing::debug!(%peer, error = %e, "connection ended");
+    }
+}
+
+/// Serve over plain HTTP with bounded concurrency and idle/header timeouts.
+pub async fn serve_http(listener: TcpListener, router: Router) -> Result<()> {
+    serve_http_with_limits(listener, router, ServeLimits::default()).await
+}
+
+pub async fn serve_http_with_limits(
     listener: TcpListener,
-    tls_config: Arc<rustls::ServerConfig>,
     router: Router,
+    limits: ServeLimits,
 ) -> Result<()> {
-    let acceptor = TlsAcceptor::from(tls_config);
+    let conn_slots = Arc::new(Semaphore::new(limits.max_connections.max(1)));
     loop {
-        let (stream, peer): (tokio::net::TcpStream, SocketAddr) = match listener.accept().await {
+        let (stream, peer) = match listener.accept().await {
             Ok(pair) => pair,
             Err(e) => {
                 tracing::warn!(error = %e, "accept failed");
                 continue;
             }
         };
+        let Ok(permit) = conn_slots.clone().try_acquire_owned() else {
+            tracing::warn!(%peer, "max connections reached; dropping connection");
+            drop(stream);
+            continue;
+        };
+        let app = router.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            serve_http1_stream(stream, peer, app, limits).await;
+        });
+    }
+}
+
+/// Serve over HTTPS using `tokio-rustls` with bounded concurrency, handshake timeout,
+/// header read timeout, and per-connection idle timeout.
+pub async fn serve_https(
+    listener: TcpListener,
+    tls_config: Arc<rustls::ServerConfig>,
+    router: Router,
+) -> Result<()> {
+    serve_https_with_limits(listener, tls_config, router, ServeLimits::default()).await
+}
+
+pub async fn serve_https_with_limits(
+    listener: TcpListener,
+    tls_config: Arc<rustls::ServerConfig>,
+    router: Router,
+    limits: ServeLimits,
+) -> Result<()> {
+    let acceptor = TlsAcceptor::from(tls_config);
+    let conn_slots = Arc::new(Semaphore::new(limits.max_connections.max(1)));
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(pair) => pair,
+            Err(e) => {
+                tracing::warn!(error = %e, "accept failed");
+                continue;
+            }
+        };
+        let Ok(permit) = conn_slots.clone().try_acquire_owned() else {
+            tracing::warn!(%peer, "max connections reached; dropping TLS connection");
+            drop(stream);
+            continue;
+        };
         let acceptor = acceptor.clone();
         let app = router.clone();
         tokio::spawn(async move {
-            let tls_stream = match acceptor.accept(stream).await {
-                Ok(s) => s,
-                Err(e) => {
+            let _permit = permit;
+            let tls_stream = match tokio::time::timeout(
+                limits.handshake_timeout,
+                acceptor.accept(stream),
+            )
+            .await
+            {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => {
                     tracing::debug!(%peer, error = %e, "TLS handshake failed");
                     return;
                 }
+                Err(_) => {
+                    tracing::debug!(%peer, "TLS handshake timed out");
+                    return;
+                }
             };
-            let io = TokioIo::new(tls_stream);
-            let service = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
-                let mut app = app.clone();
-                async move { app.call(req).await }
-            });
-            if let Err(e) = AutoBuilder::new(TokioExecutor::new())
-                .serve_connection(io, service)
-                .await
-            {
-                tracing::debug!(%peer, error = %e, "HTTPS connection ended");
-            }
+            serve_http1_stream(tls_stream, peer, app, limits).await;
         });
     }
 }

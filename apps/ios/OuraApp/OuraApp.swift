@@ -453,7 +453,9 @@ struct SyncView: View {
             }
             VStack(spacing: 0) {
                 NavigationLink {
-                    BackupSettingsView(ring: ring, onRestored: onReset)
+                    BackupSettingsView(ring: ring, onRestored: onReset, onKeyRestored: { restored in
+                        key = restored
+                    })
                 } label: {
                     SupportRowLabel(icon: "externaldrive.connected.to.line.below",
                                     title: "Home server backup",
@@ -947,8 +949,11 @@ struct RootView: View {
         automaticSyncRequested = true
         Task {
             defer { automaticSyncRequested = false }
-            _ = await ring.syncAutomaticallyIfNeeded()
+            let report = await ring.syncAutomaticallyIfNeeded()
             if WorkCoordinator.shared.available { load(force: true, clearCurrent: false) }
+            if let report, report.inserted > 0 {
+                BackupManager.shared.triggerAutoBackupIfHome(reason: "auto ring sync")
+            }
         }
     }
 

@@ -1,4 +1,5 @@
 import XCTest
+import CoreLocation
 @testable import OuraApp
 
 final class PersonalFeaturesTests: XCTestCase {
@@ -190,5 +191,48 @@ final class PersonalFeaturesTests: XCTestCase {
         XCTAssertNotNil(caCfg)
         XCTAssertEqual(caCfg?.tlsPinSHA256, "")
         XCTAssertEqual(caCfg?.isConfigured, true)
+
+        // Duplicate query keys or double-pasted URI must NEVER trap.
+        let dupKeys = "ourabackup://v1?url=https%3A%2F%2Fold.local%3A8443&url=https%3A%2F%2Foura-backup.home.arpa%3A8443&token=\(token)"
+        let dupCfg = BackupServerConfig.parse(pairingURI: dupKeys)
+        XCTAssertEqual(dupCfg?.serverURL, "https://oura-backup.home.arpa:8443")
+
+        let pastedTwice = uri + uri
+        XCTAssertNil(BackupServerConfig.parse(pairingURI: pastedTwice))
+    }
+
+    func testRunRecorderLivePaceUnbiasedAtAnyCadence() {
+        // Test exact 4:00 /km (4.1667 m/s) pace at both 1 Hz and sparse 5 s GPS cadences.
+        let speedMps = 1000.0 / 240.0 // 240 s/km = 4:00 /km
+        for stepSec in [1.0, 5.0] {
+            let recorder = RunRecorder()
+            recorder.start()
+            let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+            // Move due north: 1 degree latitude ≈ 111,132.95 m near equator (use CLLocation.distance for exact expected pace).
+            let latPerMeter = 1.0 / 111_132.95
+            let steps = Int(40.0 / stepSec)
+            var prevLoc: CLLocation?
+            var totalDist = 0.0
+            for i in 0...steps {
+                let dt = Double(i) * stepSec
+                let ts = t0.addingTimeInterval(dt)
+                let lat = dt * speedMps * latPerMeter
+                let loc = CLLocation(
+                    coordinate: CLLocationCoordinate2D(latitude: lat, longitude: 0.0),
+                    altitude: 10,
+                    horizontalAccuracy: 5,
+                    verticalAccuracy: 5,
+                    timestamp: ts
+                )
+                if let prev = prevLoc { totalDist += loc.distance(from: prev) }
+                prevLoc = loc
+                recorder.ingestLocation(loc, now: ts)
+            }
+            let truePaceSecPerKm = 40.0 / (totalDist / 1000.0)
+            let reported = recorder.currentPaceSecPerKm
+            XCTAssertNotNil(reported, "expected live pace for stepSec=\(stepSec)")
+            XCTAssertEqual(reported ?? 0, truePaceSecPerKm, accuracy: 0.5, "pace biased at stepSec=\(stepSec)")
+            recorder.discard()
+        }
     }
 }

@@ -126,12 +126,12 @@ async fn init_tls_and_full_backup_restore_lifecycle() {
     // Retention = 2 so we can verify pruning on upload #3.
     let store = BackupStore::new(root.clone(), 2).unwrap();
     let workouts_store = BackupStore::new_in_subdir(root.clone(), "workouts", 2).unwrap();
-    let state = Arc::new(AppState {
+    let state = Arc::new(AppState::new(
         store,
         workouts_store,
-        bearer_token: init.token.clone(),
-        cert_sha256: Some(cert_pin.clone()),
-    });
+        init.token.clone(),
+        Some(cert_pin.clone()),
+    ));
     let app = build_router(state, 64 * 1024 * 1024);
 
     // 1. Health endpoint works unauthenticated.
@@ -420,5 +420,129 @@ fn init_with_external_local_ca_cert_chain() {
     assert_eq!(init_pinned.cert_sha256.as_ref().unwrap().len(), 64);
     assert!(init_pinned.pairing_uri.contains("&pin="));
 
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn switching_from_self_signed_to_external_ca_never_prints_stale_pin() {
+    let root = tmp_dir("switch_ca");
+    // 1. Start as self-signed (creates config/cert.pem).
+    let ss = config::init_server(&root, "oura.home.arpa", 8443, &[], false).unwrap();
+    assert!(ss.cert_sha256.is_some());
+    assert!(config::resolve_pairing_pin(&root, None, false, false)
+        .unwrap()
+        .is_some());
+
+    // 2. Switch the same vault to an external local-CA cert.
+    let mut ca_params = rcgen::CertificateParams::new(vec![]).unwrap();
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+    let leaf_params = rcgen::CertificateParams::new(vec!["oura.home.arpa".to_string()]).unwrap();
+    let leaf_key = rcgen::KeyPair::generate().unwrap();
+    let leaf_cert = leaf_params.signed_by(&leaf_key, &ca_cert, &ca_key).unwrap();
+    let ext_cert = root.join("ca-leaf.pem");
+    let ext_key = root.join("ca-leaf.key");
+    std::fs::write(&ext_cert, format!("{}{}", leaf_cert.pem(), ca_cert.pem())).unwrap();
+    std::fs::write(&ext_key, leaf_key.serialize_pem()).unwrap();
+
+    let switched = config::init_with_existing_cert(
+        &root,
+        "oura.home.arpa",
+        8443,
+        &ext_cert,
+        &ext_key,
+        false,
+        false,
+    )
+    .unwrap();
+    assert!(switched.cert_sha256.is_none());
+
+    // Even though old config/cert.pem still exists on disk, print-pairing MUST NOT emit its pin.
+    assert!(config::cert_path(&root).exists());
+    assert_eq!(
+        config::resolve_pairing_pin(&root, None, false, false).unwrap(),
+        None
+    );
+    assert_eq!(
+        config::resolve_pairing_pin(&root, Some(&ext_cert), false, false).unwrap(),
+        None
+    );
+    // Explicit --pin-cert hashes the external cert, not the stale self-signed one.
+    let explicit = config::resolve_pairing_pin(&root, Some(&ext_cert), true, false)
+        .unwrap()
+        .unwrap();
+    assert_ne!(explicit, ss.cert_sha256.unwrap());
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn unauthenticated_huge_upload_rejected_before_body_read_and_idle_conn_closes() {
+    use oura_backup_server::server::{serve_http_with_limits, ServeLimits};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    let root = tmp_dir("socket_limits");
+    let init = config::init_server(&root, "127.0.0.1", 0, &[], false).unwrap();
+    let store = BackupStore::new(root.clone(), 2).unwrap();
+    let workouts_store = BackupStore::new_in_subdir(root.clone(), "workouts", 2).unwrap();
+    let state = Arc::new(AppState::new(
+        store,
+        workouts_store,
+        init.token.clone(),
+        None,
+    ));
+    let router = build_router(state, 256 * 1024 * 1024);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let limits = ServeLimits {
+        max_connections: 8,
+        handshake_timeout: Duration::from_secs(2),
+        header_read_timeout: Duration::from_millis(500),
+        idle_timeout: Duration::from_millis(300),
+    };
+    let server_task = tokio::spawn(async move {
+        let _ = serve_http_with_limits(listener, router, limits).await;
+    });
+
+    // 1. Send headers claiming a 100 MB body with NO Authorization token and send 0 body bytes.
+    //    Because auth runs in middleware BEFORE body extraction, server must reply 401 immediately.
+    let mut conn = TcpStream::connect(addr).await.unwrap();
+    conn.write_all(
+        b"POST /v1/backups HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 104857600\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    let mut buf = [0u8; 512];
+    let n = tokio::time::timeout(Duration::from_millis(400), conn.read(&mut buf))
+        .await
+        .expect("server must reject unauthenticated upload without waiting for 100MB body")
+        .unwrap();
+    let resp_str = std::str::from_utf8(&buf[..n]).unwrap();
+    assert!(resp_str.starts_with("HTTP/1.1 401"), "unexpected response: {resp_str}");
+    drop(conn);
+
+    // 2. Open an idle TCP connection and send nothing -> server must close it within ~1s.
+    let mut idle = TcpStream::connect(addr).await.unwrap();
+    let mut drain = [0u8; 64];
+    let res = tokio::time::timeout(Duration::from_secs(2), idle.read(&mut drain))
+        .await
+        .expect("idle connection should be closed by server timeout");
+    assert!(
+        matches!(res, Ok(0) | Err(_)),
+        "expected EOF or reset on idle timeout, got {res:?}"
+    );
+
+    // 3. Verify staging directory is completely clean after failed/rejected operations.
+    let staging_files: Vec<_> = std::fs::read_dir(root.join("snapshots/.staging"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert!(staging_files.is_empty(), "leftover staging files: {staging_files:?}");
+
+    server_task.abort();
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -29,15 +29,29 @@ struct BackupServerConfig: Equatable {
         guard let comps = URLComponents(string: trimmed),
               comps.scheme?.lowercased() == "ourabackup",
               let items = comps.queryItems else { return nil }
-        let dict = Dictionary(uniqueKeysWithValues: items.compactMap { item -> (String, String)? in
-            guard let v = item.value else { return nil }
-            return (item.name.lowercased(), v)
-        })
-        guard let url = dict["url"], !url.isEmpty,
-              let token = dict["token"], token.count >= 32 else { return nil }
+        let dict = Dictionary(
+            items.compactMap { item -> (String, String)? in
+                guard let v = item.value else { return nil }
+                return (item.name.lowercased(), v)
+            },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        guard let rawURL = dict["url"]?.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")),
+              !rawURL.isEmpty,
+              let parsedURL = URL(string: rawURL),
+              let scheme = parsedURL.scheme?.lowercased(),
+              (scheme == "https" || scheme == "http"),
+              let host = parsedURL.host, !host.isEmpty,
+              let token = dict["token"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              token.count >= 32,
+              !token.contains(where: { $0.isWhitespace }) else { return nil }
         let pin = (dict["pin"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // Guard against double-pasted URI concatenating another URI onto pin or token.
+        if !pin.isEmpty && (pin.count != 64 || !pin.allSatisfy({ $0.isHexDigit })) {
+            return nil
+        }
         return BackupServerConfig(
-            serverURL: url.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
+            serverURL: rawURL,
             token: token,
             tlsPinSHA256: pin,
             autoBackupOnWifi: autoBackupOnWifi

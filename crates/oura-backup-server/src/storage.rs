@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,6 +12,33 @@ use sha2::{Digest, Sha256};
 
 /// Maximum decompressed SQLite size accepted during verification (512 MiB).
 const MAX_DECOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
+
+/// RAII cleanup guard ensuring temporary/staging files are removed on any failure or panic.
+struct TempFileGuard {
+    path: Option<PathBuf>,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn path(&self) -> &Path {
+        self.path.as_deref().expect("guard already disarmed")
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.path.take() {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SnapshotMeta {
@@ -78,6 +105,16 @@ impl BackupStore {
         let staging = snaps.join(".staging");
         fs::create_dir_all(&staging)
             .with_context(|| format!("creating {}", staging.display()))?;
+
+        // Sweep any orphaned staging files left behind by a previous crash or ENOSPC.
+        if let Ok(entries) = fs::read_dir(&staging) {
+            for entry in entries.flatten() {
+                if entry.path().is_file() {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+
         Ok(Self {
             data_dir,
             subdir,
@@ -128,23 +165,32 @@ impl BackupStore {
         let nonce = now.subsec_nanos();
         let short_sha = &actual_sha[..12];
 
-        // Decompress into staging & verify SQLite integrity before acquiring the manifest lock.
-        let staged_db = self
-            .staging_dir()
-            .join(format!("verify-{created_unix}-{nonce}-{short_sha}.sqlite"));
+        // Decompress into staging & verify SQLite integrity. TempFileGuard guarantees cleanup
+        // on any error (including ENOSPC) so failed uploads never leave disk space trapped.
+        let staged_guard = TempFileGuard::new(
+            self.staging_dir()
+                .join(format!("verify-{created_unix}-{nonce}-{short_sha}.sqlite")),
+        );
         let report = decompress_and_verify(
             gzip_bytes,
-            &staged_db,
+            staged_guard.path(),
             headers.expected_db_sha256.as_deref(),
-        );
-        let _ = fs::remove_file(&staged_db);
-        let report = report?;
+        )?;
+        drop(staged_guard);
 
         let _guard = self.write_lock.lock().expect("write lock poisoned");
 
-        // Build unique snapshot ID (timestamp + short hash; append suffix if same second + hash).
         let base_id = format!("{created_unix}-{short_sha}");
         let mut manifest = self.load_manifest_unlocked()?;
+
+        // Free space proactively if we are already at/above retention capacity, while ALWAYS
+        // preserving at least the newest prior good snapshot until the new upload commits.
+        let pre_keep = self.retain.saturating_sub(1).max(1);
+        if manifest.snapshots.len() > pre_keep {
+            self.prune_to_unlocked(&mut manifest, pre_keep);
+            let _ = self.save_manifest_unlocked(&manifest);
+        }
+
         let id = if manifest.snapshots.iter().any(|s| s.id == base_id) {
             format!("{base_id}-{nonce}")
         } else {
@@ -154,12 +200,23 @@ impl BackupStore {
         let final_path = self.snapshots_dir().join(&filename);
         let tmp_gz = self.staging_dir().join(format!("{filename}.tmp"));
 
-        write_file_atomic(&tmp_gz, &final_path, gzip_bytes)?;
+        // If the write hits ENOSPC and we still hold >1 historical snapshots, prune down to
+        // keeping only the single newest good snapshot and retry once.
+        if let Err(err) = write_file_atomic(&tmp_gz, &final_path, gzip_bytes) {
+            if is_enospc(&err) && manifest.snapshots.len() > 1 {
+                self.prune_to_unlocked(&mut manifest, 1);
+                let _ = self.save_manifest_unlocked(&manifest);
+                write_file_atomic(&tmp_gz, &final_path, gzip_bytes)?;
+            } else {
+                return Err(err);
+            }
+        }
 
-        // Update latest.sqlite.gz atomically as well for easy CLI/ZFS inspection.
+        // Point latest.sqlite.gz at the new snapshot via hardlink (zero extra disk blocks),
+        // falling back to atomic copy only on filesystems that don't support hardlinks.
         let latest_tmp = self.staging_dir().join("latest.sqlite.gz.tmp");
         let latest_path = self.snapshots_dir().join("latest.sqlite.gz");
-        write_file_atomic(&latest_tmp, &latest_path, gzip_bytes)?;
+        link_or_copy_atomic(&final_path, &latest_tmp, &latest_path, gzip_bytes)?;
 
         let meta = SnapshotMeta {
             id,
@@ -179,17 +236,18 @@ impl BackupStore {
 
         manifest.version = 1;
         manifest.snapshots.insert(0, meta.clone());
+        self.prune_to_unlocked(&mut manifest, self.retain);
+        self.save_manifest_unlocked(&manifest)?;
+        Ok(meta)
+    }
 
-        // Enforce retention count.
-        while manifest.snapshots.len() > self.retain {
+    fn prune_to_unlocked(&self, manifest: &mut Manifest, keep: usize) {
+        while manifest.snapshots.len() > keep {
             if let Some(old) = manifest.snapshots.pop() {
                 let old_path = self.snapshots_dir().join(&old.filename);
                 let _ = fs::remove_file(old_path);
             }
         }
-
-        self.save_manifest_unlocked(&manifest)?;
-        Ok(meta)
     }
 
     pub fn list_snapshots(&self) -> Result<Vec<SnapshotMeta>> {
@@ -281,10 +339,8 @@ pub fn inspect_gzip_backup(path: &Path) -> Result<InspectReport> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let staged = std::env::temp_dir().join(format!("oura-inspect-{now}.sqlite"));
-    let report = decompress_and_verify(&gzip_bytes, &staged, None);
-    let _ = fs::remove_file(&staged);
-    report
+    let staged = TempFileGuard::new(std::env::temp_dir().join(format!("oura-inspect-{now}.sqlite")));
+    decompress_and_verify(&gzip_bytes, staged.path(), None)
 }
 
 pub fn validate_snapshot_id(id: &str) -> Result<()> {
@@ -392,6 +448,7 @@ fn table_row_count(conn: &Connection, table: &str) -> i64 {
 }
 
 fn write_file_atomic(tmp_path: &Path, final_path: &Path, data: &[u8]) -> Result<()> {
+    let mut guard = TempFileGuard::new(tmp_path.to_path_buf());
     let mut f = File::create(tmp_path)
         .with_context(|| format!("creating temp file {}", tmp_path.display()))?;
     f.write_all(data)
@@ -406,5 +463,37 @@ fn write_file_atomic(tmp_path: &Path, final_path: &Path, data: &[u8]) -> Result<
             final_path.display()
         )
     })?;
+    guard.disarm();
     Ok(())
+}
+
+fn link_or_copy_atomic(
+    existing_target: &Path,
+    tmp_path: &Path,
+    final_path: &Path,
+    fallback_data: &[u8],
+) -> Result<()> {
+    let _ = fs::remove_file(tmp_path);
+    let mut guard = TempFileGuard::new(tmp_path.to_path_buf());
+    if fs::hard_link(existing_target, tmp_path).is_ok() {
+        fs::rename(tmp_path, final_path).with_context(|| {
+            format!(
+                "renaming hardlink {} -> {}",
+                tmp_path.display(),
+                final_path.display()
+            )
+        })?;
+        guard.disarm();
+        return Ok(());
+    }
+    drop(guard);
+    write_file_atomic(tmp_path, final_path, fallback_data)
+}
+
+fn is_enospc(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause.downcast_ref::<io::Error>().is_some_and(|io_err| {
+            io_err.kind() == io::ErrorKind::StorageFull || io_err.raw_os_error() == Some(28)
+        })
+    })
 }

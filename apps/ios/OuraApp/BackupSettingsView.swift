@@ -5,6 +5,7 @@ import SwiftUI
 struct BackupSettingsView: View {
     @ObservedObject var ring: RingSync
     let onRestored: () -> Void
+    var onKeyRestored: ((String) -> Void)? = nil
 
     @ObservedObject private var backup = BackupManager.shared
     @State private var pairingURI = ""
@@ -117,6 +118,7 @@ struct BackupSettingsView: View {
                                         keyActionNote = "Encrypted ring key saved on server."
                                     } else {
                                         let restored = try await backup.restoreEncryptedKeyBundle(passphrase: pass)
+                                        onKeyRestored?(restored.ring_auth_key)
                                         keyActionNote = "Restored key\(restored.ring_serial.map { " for \($0)" } ?? "") to Keychain."
                                     }
                                 } catch {

@@ -7,11 +7,11 @@
 On the FreeBSD host (or mounted into a dedicated jail):
 
 ```sh
-zfs create -o compression=off -o atime=off zroot/oura-backup
+zfs create -o mountpoint=/var/db/oura-backup -o compression=off -o atime=off zroot/oura-backup
 # Optional: enable automatic immutable ZFS snapshots (e.g. via sysutils/zfs-periodic or sanoid)
 ```
 
-*(Files are already gzip-compressed on the phone, so `compression=off` avoids redundant work while ZFS snapshots give you immutable rollback history.)*
+*(Files are already gzip-compressed on the phone, so `compression=off` avoids redundant work while ZFS snapshots give you immutable rollback history. Explicitly setting `mountpoint=/var/db/oura-backup` ensures the vault actually writes inside the ZFS dataset.)*
 
 ## 2. Build the Binary on FreeBSD
 
@@ -46,6 +46,8 @@ su -m ourabackup -c \
 
 This omits the leaf `pin` from the pairing URI so iOS validates against your installed local CA via standard OS trust — renewing your leaf cert later won't break the phone.
 
+> **Certificate renewal:** `oura-backup-server` loads the TLS certificate and key at startup. Whenever your local CA renews the certificate, run `service oura_backup restart` (e.g., from your renewal deploy hook) so the daemon picks up the new cert.
+
 ### Option B: Let `oura-backup-server` generate a self-signed certificate
 
 ```sh
@@ -57,7 +59,7 @@ su -m ourabackup -c \
     --san 192.168.1.50"
 ```
 
-Save the printed `ourabackup://v1?...` pairing URI (or re-print it anytime with `oura-backup-server print-pairing [--no-pin]`). Paste it once into the iOS app under **Your ring → Home server backup**.
+Save the printed `ourabackup://v1?...` pairing URI (or re-print it anytime with `oura-backup-server print-pairing`). Paste it once into the iOS app under **Your ring → Home server backup**.
 
 ## 4. Install and Enable the `rc.d` Service
 

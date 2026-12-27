@@ -8,7 +8,22 @@ use anyhow::{anyhow, Context, Result};
 use rcgen::{CertificateParams, DnType, KeyPair, SanType};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::ServerConfig;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultTlsMode {
+    SelfSigned,
+    ExternalCa,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VaultMeta {
+    pub tls_mode: VaultTlsMode,
+    pub pin_cert: bool,
+    pub tls_cert: Option<PathBuf>,
+}
 
 #[derive(Clone, Debug)]
 pub struct InitResult {
@@ -34,6 +49,66 @@ pub fn key_path(data_dir: &Path) -> PathBuf {
 
 pub fn token_path(data_dir: &Path) -> PathBuf {
     config_dir(data_dir).join("token")
+}
+
+pub fn vault_meta_path(data_dir: &Path) -> PathBuf {
+    config_dir(data_dir).join("vault.json")
+}
+
+pub fn load_vault_meta(data_dir: &Path) -> Option<VaultMeta> {
+    let raw = fs::read(vault_meta_path(data_dir)).ok()?;
+    serde_json::from_slice(&raw).ok()
+}
+
+fn save_vault_meta(data_dir: &Path, meta: &VaultMeta) -> Result<()> {
+    let path = vault_meta_path(data_dir);
+    let bytes = serde_json::to_vec_pretty(meta)?;
+    fs::write(&path, bytes).with_context(|| format!("writing {}", path.display()))?;
+    set_file_mode(&path, 0o600);
+    Ok(())
+}
+
+/// Resolve the TLS pin to include in `print-pairing` without ever returning a stale
+/// self-signed pin after switching a vault to an external local-CA certificate.
+pub fn resolve_pairing_pin(
+    data_dir: &Path,
+    cli_tls_cert: Option<&Path>,
+    force_pin: bool,
+    no_pin: bool,
+) -> Result<Option<String>> {
+    if no_pin {
+        return Ok(None);
+    }
+
+    let meta = load_vault_meta(data_dir);
+
+    if force_pin {
+        let cert = cli_tls_cert
+            .map(PathBuf::from)
+            .or_else(|| meta.and_then(|m| m.tls_cert))
+            .unwrap_or_else(|| cert_path(data_dir));
+        return Ok(Some(load_cert_sha256(&cert)?));
+    }
+
+    // Passing `--tls-cert` explicitly means an external CA cert -> omit pin unless `--pin-cert`.
+    if cli_tls_cert.is_some() {
+        return Ok(None);
+    }
+
+    if let Some(meta) = meta {
+        if !meta.pin_cert || meta.tls_mode == VaultTlsMode::ExternalCa {
+            return Ok(None);
+        }
+        let cert = meta.tls_cert.unwrap_or_else(|| cert_path(data_dir));
+        return Ok(Some(load_cert_sha256(&cert)?));
+    }
+
+    let default_cert = cert_path(data_dir);
+    if default_cert.exists() {
+        Ok(Some(load_cert_sha256(&default_cert)?))
+    } else {
+        Ok(None)
+    }
 }
 
 /// Initialize the vault using a user-supplied TLS certificate (e.g. issued by a local
@@ -71,6 +146,15 @@ pub fn init_with_existing_cert(
     } else {
         generate_and_write_token(&tok_file)?
     };
+
+    save_vault_meta(
+        data_dir,
+        &VaultMeta {
+            tls_mode: VaultTlsMode::ExternalCa,
+            pin_cert: include_pin,
+            tls_cert: Some(existing_cert.to_path_buf()),
+        },
+    )?;
 
     let pairing_uri = build_pairing_uri(host, port, &token, cert_sha256.as_deref());
 
@@ -158,6 +242,15 @@ pub fn init_server(
     set_file_mode(&key_file, 0o600);
 
     let token = generate_and_write_token(&tok_file)?;
+    save_vault_meta(
+        data_dir,
+        &VaultMeta {
+            tls_mode: VaultTlsMode::SelfSigned,
+            pin_cert: true,
+            tls_cert: Some(cert_file.clone()),
+        },
+    )?;
+
     let pairing_uri = build_pairing_uri(host, port, &token, Some(&cert_sha256));
 
     Ok(InitResult {

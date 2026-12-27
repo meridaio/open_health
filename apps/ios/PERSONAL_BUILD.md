@@ -25,10 +25,10 @@ This regenerates UniFFI bindings and produces `apps/ios/OuraCore.xcframework` fo
 cd apps/ios/OuraApp
 PERSONAL_TEAM_ID=YOUR_10_CHAR_TEAM_ID \
 PERSONAL_BUNDLE_ID=dev.yourname.openoura \
-  xcodegen generate --spec project-personal.yml
+  ./generate-personal.sh
 ```
 
-*(Find your Team ID in Xcode → Settings → Accounts → Manage Certificates, or developer.apple.com → Membership.)*
+*(Find your Team ID in Xcode → Settings → Accounts → Manage Certificates, or developer.apple.com → Membership. `generate-personal.sh` supplies safe defaults because XcodeGen supports `${VAR}` but not bash `${VAR:-default}` syntax.)*
 
 ## 3. Run Unit Tests (Simulator)
 

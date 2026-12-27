@@ -37,7 +37,7 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var lastElevationReference: Double?
     private var lastSplitElapsed: Double = 0
     private var nextSplitMeters: Double = 1000.0
-    private var recentWindow: [(ts: Double, dist: Double)] = []
+    private var recentWindow: [(ts: Double, cumDist: Double)] = []
 
     override init() {
         self.authorizationStatus = manager.authorizationStatus
@@ -212,64 +212,73 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard state == .running else { return }
+        let now = Date()
         for loc in locations {
-            // Reject stale or low-accuracy readings.
-            guard loc.horizontalAccuracy >= 0, loc.horizontalAccuracy <= 35 else { continue }
-            guard abs(loc.timestamp.timeIntervalSinceNow) < 15 else { continue }
+            ingestLocation(loc, now: now)
+        }
+    }
 
-            let ts = loc.timestamp.timeIntervalSince1970
-            var deltaDist: Double = 0
-            if let prev = lastAcceptedLocation {
-                let dt = loc.timestamp.timeIntervalSince(prev.timestamp)
-                guard dt > 0.2 else { continue }
-                let d = loc.distance(from: prev)
-                // Filter GPS teleport spikes (> 12 m/s ~ 43 km/h).
-                if d / dt > 12.0 { continue }
-                if d < 1.5 { continue }
-                deltaDist = d
-                distanceMeters += d
+    /// Process a single GPS fix while running. Internal so unit tests can feed
+    /// deterministic `CLLocation` sequences and verify pace/split math directly.
+    func ingestLocation(_ loc: CLLocation, now: Date = Date()) {
+        guard state == .running else { return }
+        // Reject stale or low-accuracy readings.
+        guard loc.horizontalAccuracy >= 0, loc.horizontalAccuracy <= 35 else { return }
+        guard abs(loc.timestamp.timeIntervalSince(now)) < 15 else { return }
 
-                while distanceMeters >= nextSplitMeters {
-                    let currentElapsed = accumulatedActiveSeconds + (activeSegmentStart.map { Date().timeIntervalSince($0) } ?? 0)
-                    let splitSec = max(1, currentElapsed - lastSplitElapsed)
-                    kmSplits.append(Split(index: kmSplits.count + 1, durationSeconds: splitSec))
-                    lastSplitElapsed = currentElapsed
-                    nextSplitMeters += 1000.0
-                }
+        let ts = loc.timestamp.timeIntervalSince1970
+        if let prev = lastAcceptedLocation {
+            let dt = loc.timestamp.timeIntervalSince(prev.timestamp)
+            guard dt > 0.2 else { return }
+            let d = loc.distance(from: prev)
+            // Filter GPS teleport spikes (> 12 m/s ~ 43 km/h).
+            if d / dt > 12.0 { return }
+            if d < 1.5 { return }
+            distanceMeters += d
+
+            while distanceMeters >= nextSplitMeters {
+                let currentElapsed = accumulatedActiveSeconds + (activeSegmentStart.map { now.timeIntervalSince($0) } ?? 0)
+                let splitSec = max(1, currentElapsed - lastSplitElapsed)
+                kmSplits.append(Split(index: kmSplits.count + 1, durationSeconds: splitSec))
+                lastSplitElapsed = currentElapsed
+                nextSplitMeters += 1000.0
             }
+        }
 
-            // Smooth vertical jitter: count elevation gain once climbed >= 2 m above reference.
-            if loc.verticalAccuracy >= 0, loc.verticalAccuracy <= 25 {
-                if let ref = lastElevationReference {
-                    let diff = loc.altitude - ref
-                    if diff >= 2.0 {
-                        elevationGainMeters += diff
-                        lastElevationReference = loc.altitude
-                    } else if diff <= -2.0 {
-                        lastElevationReference = loc.altitude
-                    }
-                } else {
+        // Smooth vertical jitter: count elevation gain once climbed >= 2 m above reference.
+        if loc.verticalAccuracy >= 0, loc.verticalAccuracy <= 25 {
+            if let ref = lastElevationReference {
+                let diff = loc.altitude - ref
+                if diff >= 2.0 {
+                    elevationGainMeters += diff
+                    lastElevationReference = loc.altitude
+                } else if diff <= -2.0 {
                     lastElevationReference = loc.altitude
                 }
+            } else {
+                lastElevationReference = loc.altitude
             }
+        }
 
-            lastAcceptedLocation = loc
-            let pt = RoutePoint(
-                seq: points.count,
-                tsUnix: ts,
-                lat: loc.coordinate.latitude,
-                lon: loc.coordinate.longitude,
-                altMeters: loc.verticalAccuracy >= 0 ? loc.altitude : nil,
-                speedMps: loc.speed >= 0 ? loc.speed : nil,
-                horizontalAccuracyMeters: loc.horizontalAccuracy
-            )
-            points.append(pt)
+        lastAcceptedLocation = loc
+        let pt = RoutePoint(
+            seq: points.count,
+            tsUnix: ts,
+            lat: loc.coordinate.latitude,
+            lon: loc.coordinate.longitude,
+            altMeters: loc.verticalAccuracy >= 0 ? loc.altitude : nil,
+            speedMps: loc.speed >= 0 ? loc.speed : nil,
+            horizontalAccuracyMeters: loc.horizontalAccuracy
+        )
+        points.append(pt)
 
-            // Rolling ~20 s / 100 m pace window for smooth current pace readout.
-            recentWindow.append((ts: ts, dist: deltaDist))
-            recentWindow.removeAll { ts - $0.ts > 25 }
-            let winDist = recentWindow.reduce(0.0) { $0 + $1.dist }
-            let winTime = (recentWindow.last?.ts ?? ts) - (recentWindow.first?.ts ?? ts)
+        // Exact telescoping rolling pace over the last ~25 s: both distance and time
+        // span `[first.ts, last.ts]` so fix cadence never biases the pace readout.
+        recentWindow.append((ts: ts, cumDist: distanceMeters))
+        recentWindow.removeAll { ts - $0.ts > 25 }
+        if let first = recentWindow.first, let last = recentWindow.last {
+            let winDist = last.cumDist - first.cumDist
+            let winTime = last.ts - first.ts
             if winDist >= 30, winTime >= 5 {
                 currentPaceSecPerKm = winTime / (winDist / 1000.0)
             }

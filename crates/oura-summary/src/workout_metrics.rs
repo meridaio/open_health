@@ -58,7 +58,11 @@ pub fn workout_ring_metrics(db: &Path, start_unix: f64, end_unix: f64) -> Result
                     if !(MIN_BPM..=MAX_BPM).contains(&bpm) {
                         continue;
                     }
-                    let at = clock.unix_s(sample_ds, *cu);
+                    let resolved = clock.resolve(sample_ds, *cu);
+                    if !resolved.source.is_dated() {
+                        continue;
+                    }
+                    let at = resolved.unix;
                     if at >= start_unix && at <= end_unix {
                         all_hr.push(bpm);
                         let min_slot = (at / 60.0).floor() as i64;
@@ -67,13 +71,17 @@ pub fn workout_ring_metrics(db: &Path, start_unix: f64, end_unix: f64) -> Result
                 }
             }
             "activity_information" if jstr.contains("\"met\"") => {
+                let resolved = clock.resolve(*ds, *cu);
+                if !resolved.source.is_dated() {
+                    continue;
+                }
                 let Ok(v) = serde_json::from_str::<Value>(jstr) else {
                     continue;
                 };
                 let Some(met) = v["met"].as_array() else {
                     continue;
                 };
-                let base_unix = clock.unix_s(*ds, *cu);
+                let base_unix = resolved.unix;
                 for (i, m) in met.iter().enumerate() {
                     let Some(mv) = m.as_f64() else { continue };
                     if !mv.is_finite() || mv < 0.0 || mv > 30.0 {
@@ -87,7 +95,11 @@ pub fn workout_ring_metrics(db: &Path, start_unix: f64, end_unix: f64) -> Result
                 }
             }
             "temp_event" | "sleep_temp_event" => {
-                let at = clock.unix_s(*ds, *cu);
+                let resolved = clock.resolve(*ds, *cu);
+                if !resolved.source.is_dated() {
+                    continue;
+                }
+                let at = resolved.unix;
                 if at < start_unix || at > end_unix {
                     continue;
                 }
@@ -285,6 +297,52 @@ mod tests {
         assert_eq!(res["met_max"].as_f64(), Some(10.0));
         assert_eq!(res["temp_avg_c"].as_f64(), Some(35.4));
         assert!(res["active_kcal"].as_f64().unwrap() > 15.0);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn skips_undated_unanchored_samples() {
+        let path = tmp_db("undated");
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        {
+            let store = Store::open(path.to_str().unwrap()).unwrap();
+            // Insert HR + MET events with NO time_sync/rtc_beacon anchor (unanchored boot).
+            store
+                .insert_event(
+                    "S1",
+                    &RingEvent {
+                        tag: 0x80,
+                        name: "green_ibi_quality_event",
+                        timestamp: 500,
+                        body: vec![0],
+                        decoded: Some(json!({ "hr_bpm": [165.0, 170.0] })),
+                    },
+                )
+                .unwrap();
+            store
+                .insert_event(
+                    "S1",
+                    &RingEvent {
+                        tag: 0x50,
+                        name: "activity_information",
+                        timestamp: 500,
+                        body: vec![0],
+                        decoded: Some(json!({ "met": [9.0] })),
+                    },
+                )
+                .unwrap();
+        }
+
+        // Even though captured_unix is right inside this window, undated samples must be skipped.
+        let res =
+            workout_ring_metrics(&path, (now_unix - 600) as f64, (now_unix + 600) as f64).unwrap();
+        assert_eq!(res["hr_count"].as_u64(), Some(0), "{res}");
+        assert!(res["hr_avg"].is_null(), "{res}");
+        assert!(res["met_avg"].is_null(), "{res}");
 
         let _ = std::fs::remove_file(&path);
     }

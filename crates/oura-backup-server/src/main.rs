@@ -91,9 +91,12 @@ enum Command {
         host: String,
         #[arg(long, default_value_t = 8443)]
         port: u16,
-        /// Custom PEM certificate path (used only if `--pin-cert` is passed).
+        /// Custom PEM certificate path (external CA certs omit `pin` unless `--pin-cert` is passed).
         #[arg(long, env = "OURA_BACKUP_TLS_CERT")]
         tls_cert: Option<PathBuf>,
+        /// Force including the leaf certificate SHA-256 pin in the pairing URI.
+        #[arg(long)]
+        pin_cert: bool,
         /// Omit the TLS certificate pin (recommended when using a device-trusted local CA).
         #[arg(long)]
         no_pin: bool,
@@ -155,15 +158,11 @@ async fn main() -> Result<()> {
             host,
             port,
             tls_cert,
+            pin_cert,
             no_pin,
         } => {
             let token = config::load_token(&config::token_path(&data_dir))?;
-            let cert_file = tls_cert.unwrap_or_else(|| config::cert_path(&data_dir));
-            let pin = if no_pin || !cert_file.exists() {
-                None
-            } else {
-                Some(config::load_cert_sha256(&cert_file)?)
-            };
+            let pin = config::resolve_pairing_pin(&data_dir, tls_cert.as_deref(), pin_cert, no_pin)?;
             let uri = config::build_pairing_uri(&host, port, &token, pin.as_deref());
             match &pin {
                 Some(p) => println!("TLS pin : {p}"),
@@ -204,12 +203,12 @@ async fn main() -> Result<()> {
                 Some(config::load_cert_sha256(&cert_file)?)
             };
 
-            let state = Arc::new(AppState {
+            let state = Arc::new(AppState::new(
                 store,
                 workouts_store,
-                bearer_token: token,
-                cert_sha256: cert_sha256.clone(),
-            });
+                token,
+                cert_sha256.clone(),
+            ));
             let router = build_router(state, max_upload_mb * 1024 * 1024);
             let listener = TcpListener::bind(bind)
                 .await
