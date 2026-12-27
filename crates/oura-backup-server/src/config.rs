@@ -1,0 +1,223 @@
+use std::fs;
+use std::io::BufReader;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{anyhow, Context, Result};
+use rcgen::{CertificateParams, DnType, KeyPair, SanType};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::ServerConfig;
+use sha2::{Digest, Sha256};
+
+#[derive(Clone, Debug)]
+pub struct InitResult {
+    pub cert_path: PathBuf,
+    pub key_path: PathBuf,
+    pub token_path: PathBuf,
+    pub token: String,
+    pub cert_sha256: String,
+    pub pairing_uri: String,
+}
+
+pub fn config_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("config")
+}
+
+pub fn cert_path(data_dir: &Path) -> PathBuf {
+    config_dir(data_dir).join("cert.pem")
+}
+
+pub fn key_path(data_dir: &Path) -> PathBuf {
+    config_dir(data_dir).join("key.pem")
+}
+
+pub fn token_path(data_dir: &Path) -> PathBuf {
+    config_dir(data_dir).join("token")
+}
+
+/// Initialize TLS certificate, private key, and bearer token inside `data_dir/config/`.
+/// Refuses to overwrite existing credentials unless `force` is true.
+pub fn init_server(
+    data_dir: &Path,
+    host: &str,
+    port: u16,
+    extra_sans: &[String],
+    force: bool,
+) -> Result<InitResult> {
+    let cfg = config_dir(data_dir);
+    let snaps = data_dir.join("snapshots");
+    fs::create_dir_all(&cfg).with_context(|| format!("creating {}", cfg.display()))?;
+    fs::create_dir_all(&snaps).with_context(|| format!("creating {}", snaps.display()))?;
+    set_dir_mode(&cfg, 0o700);
+    set_dir_mode(&snaps, 0o700);
+
+    let cert_file = cert_path(data_dir);
+    let key_file = key_path(data_dir);
+    let tok_file = token_path(data_dir);
+
+    if !force && (cert_file.exists() || key_file.exists() || tok_file.exists()) {
+        return Err(anyhow!(
+            "credentials already exist under {}; pass --force to regenerate",
+            cfg.display()
+        ));
+    }
+
+    let mut params = CertificateParams::default();
+    params
+        .distinguished_name
+        .push(DnType::CommonName, format!("Open Oura Backup ({host})"));
+    params.is_ca = rcgen::IsCa::NoCa;
+
+    let mut all_sans: Vec<String> = vec![host.to_string(), "localhost".to_string(), "127.0.0.1".to_string()];
+    for s in extra_sans {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() && !all_sans.contains(&trimmed.to_string()) {
+            all_sans.push(trimmed.to_string());
+        }
+    }
+
+    for san in &all_sans {
+        if let Ok(ip) = san.parse::<IpAddr>() {
+            params.subject_alt_names.push(SanType::IpAddress(ip));
+        } else {
+            params
+                .subject_alt_names
+                .push(SanType::DnsName(san.clone().try_into().with_context(|| {
+                    format!("invalid DNS SAN {san:?}")
+                })?));
+        }
+    }
+
+    // Valid for 10 years (LAN self-signed cert pinned by SHA-256 fingerprint in the iOS app).
+    let now = rcgen::date_time_ymd(2025, 1, 1);
+    let later = rcgen::date_time_ymd(2036, 12, 31);
+    params.not_before = now;
+    params.not_after = later;
+
+    let key_pair = KeyPair::generate().context("generating ECDSA key pair")?;
+    let cert = params
+        .self_signed(&key_pair)
+        .context("signing self-signed TLS certificate")?;
+
+    let cert_der = cert.der();
+    let cert_sha256 = hex::encode(Sha256::digest(cert_der.as_ref()));
+
+    fs::write(&cert_file, cert.pem()).with_context(|| format!("writing {}", cert_file.display()))?;
+    fs::write(&key_file, key_pair.serialize_pem())
+        .with_context(|| format!("writing {}", key_file.display()))?;
+    set_file_mode(&cert_file, 0o644);
+    set_file_mode(&key_file, 0o600);
+
+    let mut raw_token = [0u8; 32];
+    getrandom::getrandom(&mut raw_token).map_err(|e| anyhow!("CSPRNG failed: {e}"))?;
+    let token = hex::encode(raw_token);
+    fs::write(&tok_file, format!("{token}\n"))
+        .with_context(|| format!("writing {}", tok_file.display()))?;
+    set_file_mode(&tok_file, 0o600);
+
+    let pairing_uri = build_pairing_uri(host, port, &token, &cert_sha256);
+
+    Ok(InitResult {
+        cert_path: cert_file,
+        key_path: key_file,
+        token_path: tok_file,
+        token,
+        cert_sha256,
+        pairing_uri,
+    })
+}
+
+pub fn build_pairing_uri(host: &str, port: u16, token: &str, cert_sha256: &str) -> String {
+    let base_url = if host.contains(':') && !host.starts_with('[') {
+        format!("https://[{host}]:{port}")
+    } else {
+        format!("https://{host}:{port}")
+    };
+    let encoded_url = percent_encode(&base_url);
+    format!("ourabackup://v1?url={encoded_url}&token={token}&pin={cert_sha256}")
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 2);
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+pub fn load_token(path: &Path) -> Result<String> {
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("reading bearer token from {}", path.display()))?;
+    let token = raw.trim().to_string();
+    if token.len() < 32 {
+        return Err(anyhow!(
+            "bearer token in {} is too short (expected >= 32 chars)",
+            path.display()
+        ));
+    }
+    Ok(token)
+}
+
+pub fn load_cert_sha256(cert_file: &Path) -> Result<String> {
+    let certs = load_certs(cert_file)?;
+    let leaf = certs
+        .first()
+        .ok_or_else(|| anyhow!("no certificates found in {}", cert_file.display()))?;
+    Ok(hex::encode(Sha256::digest(leaf.as_ref())))
+}
+
+pub fn load_tls_config(cert_file: &Path, key_file: &Path) -> Result<Arc<ServerConfig>> {
+    let certs = load_certs(cert_file)?;
+    let key = load_private_key(key_file)?;
+    let provider = rustls::crypto::ring::default_provider();
+    let cfg = ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .context("configuring TLS protocol versions")?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .context("loading TLS certificate and private key")?;
+    Ok(Arc::new(cfg))
+}
+
+fn load_certs(path: &Path) -> Result<Vec<CertificateDer<'static>>> {
+    let f = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut reader = BufReader::new(f);
+    let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut reader)
+        .collect::<std::result::Result<_, _>>()
+        .with_context(|| format!("parsing PEM certs in {}", path.display()))?;
+    if certs.is_empty() {
+        return Err(anyhow!("no PEM certificates found in {}", path.display()));
+    }
+    Ok(certs)
+}
+
+fn load_private_key(path: &Path) -> Result<PrivateKeyDer<'static>> {
+    let f = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut reader = BufReader::new(f);
+    rustls_pemfile::private_key(&mut reader)
+        .with_context(|| format!("parsing PEM private key in {}", path.display()))?
+        .ok_or_else(|| anyhow!("no private key found in {}", path.display()))
+}
+
+#[cfg(unix)]
+fn set_file_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+}
+
+#[cfg(not(unix))]
+fn set_file_mode(_path: &Path, _mode: u32) {}
+
+#[cfg(unix)]
+fn set_dir_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+}
+
+#[cfg(not(unix))]
+fn set_dir_mode(_path: &Path, _mode: u32) {}

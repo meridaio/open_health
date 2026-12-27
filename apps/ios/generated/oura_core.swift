@@ -1617,6 +1617,22 @@ public func summaryJson(dbPath: String, tzOffset: Int64) -> String {
     )
 })
 }
+/**
+ * Ring-derived heart rate, METs, active calories, and skin temperature across a
+ * workout window `[start_unix, end_unix]` (UTC seconds).
+ *
+ * Returns `{ hr_avg, hr_min, hr_max, hr_count, hr_samples, met_avg, met_max,
+ * met_samples, active_kcal, temp_avg_c, coverage_pct }`, or `{ "error": "…" }`.
+ */
+public func workoutRingMetricsJson(dbPath: String, startUnix: Double, endUnix: Double) -> String {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_oura_core_fn_func_workout_ring_metrics_json(
+        FfiConverterString.lower(dbPath),
+        FfiConverterDouble.lower(startUnix),
+        FfiConverterDouble.lower(endUnix),$0
+    )
+})
+}
 
 private enum InitializationResult {
     case ok
@@ -1664,6 +1680,9 @@ private var initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_oura_core_checksum_func_summary_json() != 27782) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_oura_core_checksum_func_workout_ring_metrics_json() != 26535) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_oura_core_checksum_method_ringsession_cancel() != 11635) {

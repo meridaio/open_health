@@ -1,0 +1,300 @@
+use std::io::Write;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::body::{to_bytes, Body};
+use axum::http::{header, Request, StatusCode};
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use oura_protocol::events::RingEvent;
+use oura_store::storage::Store;
+use rusqlite::Connection;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tower::ServiceExt;
+
+use oura_backup_server::config;
+use oura_backup_server::server::{build_router, AppState};
+use oura_backup_server::storage::{inspect_gzip_backup, BackupStore};
+
+fn tmp_dir(label: &str) -> std::path::PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let p = std::env::temp_dir().join(format!("oura_backup_test_{label}_{nanos}"));
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn make_sample_db_gz(dir: &std::path::Path, extra_workouts: usize) -> (Vec<u8>, String, String) {
+    let db_path = dir.join("sample.sqlite");
+    let _ = std::fs::remove_file(&db_path);
+    {
+        let store = Store::open(db_path.to_str().unwrap()).unwrap();
+        store
+            .insert_event(
+                "GEN4-TEST-001",
+                &RingEvent {
+                    tag: 0x42,
+                    name: "time_sync",
+                    timestamp: 100,
+                    body: vec![0],
+                    decoded: Some(json!({ "unix_time": 1_750_000_000i64 })),
+                },
+            )
+            .unwrap();
+        store
+            .insert_event(
+                "GEN4-TEST-001",
+                &RingEvent {
+                    tag: 0x80,
+                    name: "green_ibi_quality_event",
+                    timestamp: 700,
+                    body: vec![0],
+                    decoded: Some(json!({ "hr_bpm": [145.0, 152.0] })),
+                },
+            )
+            .unwrap();
+
+        // Add app-owned personal_workouts table matching iOS WorkoutStore.swift
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS personal_workouts (
+                id TEXT PRIMARY KEY,
+                sport TEXT NOT NULL,
+                start_unix REAL NOT NULL,
+                end_unix REAL NOT NULL,
+                duration_s REAL NOT NULL,
+                distance_m REAL,
+                elevation_gain_m REAL,
+                pool_length_m REAL,
+                laps INTEGER,
+                stroke TEXT,
+                notes TEXT,
+                created_unix REAL NOT NULL
+            );",
+        )
+        .unwrap();
+        for i in 0..extra_workouts {
+            conn.execute(
+                "INSERT INTO personal_workouts (id, sport, start_unix, end_unix, duration_s, distance_m, created_unix)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![
+                    format!("w-{i}"),
+                    if i % 2 == 0 { "run" } else { "swim" },
+                    1_750_000_000.0 + (i as f64) * 3600.0,
+                    1_750_001_800.0 + (i as f64) * 3600.0,
+                    1800.0,
+                    5000.0,
+                    1_750_001_805.0,
+                ],
+            )
+            .unwrap();
+        }
+    }
+
+    let raw_db = std::fs::read(&db_path).unwrap();
+    let db_sha = hex::encode(Sha256::digest(&raw_db));
+
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&raw_db).unwrap();
+    let gz = enc.finish().unwrap();
+    let gz_sha = hex::encode(Sha256::digest(&gz));
+    (gz, gz_sha, db_sha)
+}
+
+#[tokio::test]
+async fn init_tls_and_full_backup_restore_lifecycle() {
+    let root = tmp_dir("lifecycle");
+    let init = config::init_server(
+        &root,
+        "oura-backup.home.arpa",
+        8443,
+        &["192.168.1.50".to_string()],
+        false,
+    )
+    .unwrap();
+    assert_eq!(init.cert_sha256.len(), 64);
+    assert_eq!(init.token.len(), 64);
+    assert!(init.pairing_uri.starts_with("ourabackup://v1?url=https%3A%2F%2Foura-backup.home.arpa%3A8443"));
+
+    // Verify generated TLS cert + key load cleanly into rustls ServerConfig.
+    let _tls = config::load_tls_config(&init.cert_path, &init.key_path).unwrap();
+
+    // Retention = 2 so we can verify pruning on upload #3.
+    let store = BackupStore::new(root.clone(), 2).unwrap();
+    let state = Arc::new(AppState {
+        store,
+        bearer_token: init.token.clone(),
+        cert_sha256: Some(init.cert_sha256.clone()),
+    });
+    let app = build_router(state, 64 * 1024 * 1024);
+
+    // 1. Health endpoint works unauthenticated.
+    let res = app
+        .clone()
+        .oneshot(Request::builder().uri("/v1/health").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+    let health_json: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(health_json["status"], "ok");
+    assert_eq!(health_json["tls_pin"], init.cert_sha256);
+
+    // 2. Unauthorized list is rejected.
+    let res = app
+        .clone()
+        .oneshot(Request::builder().uri("/v1/backups").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    let auth = format!("Bearer {}", init.token);
+
+    // 3. Corrupt gzip payload is rejected with 400.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/backups")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::from(b"not a gzip sqlite file".to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // 4. Upload 3 valid snapshots -> latest succeeds and retention keeps 2.
+    let mut last_gz = Vec::new();
+    let mut last_id = String::new();
+    for count in 1..=3 {
+        let (gz, gz_sha, db_sha) = make_sample_db_gz(&root, count);
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/backups")
+                    .header(header::AUTHORIZATION, &auth)
+                    .header("x-backup-sha256", &gz_sha)
+                    .header("x-backup-db-sha256", &db_sha)
+                    .header("x-device-id", "iphone-test")
+                    .header("x-app-version", "0.1.3")
+                    .body(Body::from(gz.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let bytes = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+        let meta: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(meta["event_count"], 2);
+        assert_eq!(meta["workout_count"], count as i64);
+        assert_eq!(meta["device_serial"], "GEN4-TEST-001");
+        assert_eq!(meta["sha256"], gz_sha);
+        assert_eq!(meta["db_sha256"], db_sha);
+        last_id = meta["id"].as_str().unwrap().to_string();
+        last_gz = gz;
+    }
+
+    // 5. List snapshots -> only 2 retained, newest first.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/backups")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let list_json: Value =
+        serde_json::from_slice(&to_bytes(res.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+    let snaps = list_json["snapshots"].as_array().unwrap();
+    assert_eq!(snaps.len(), 2);
+    assert_eq!(snaps[0]["id"], last_id);
+    assert_eq!(snaps[0]["workout_count"], 3);
+
+    // 6. Download latest and verify byte-for-byte equality.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/backups/latest")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let downloaded = to_bytes(res.into_body(), 64 * 1024 * 1024).await.unwrap();
+    assert_eq!(downloaded.as_ref(), last_gz.as_slice());
+
+    // 7. CLI inspect verifies latest.sqlite.gz on disk.
+    let report = inspect_gzip_backup(&root.join("snapshots/latest.sqlite.gz")).unwrap();
+    assert_eq!(report.integrity.to_lowercase(), "ok");
+    assert_eq!(report.event_count, 2);
+    assert_eq!(report.workout_count, 3);
+
+    // 8. Path traversal ID rejected with 400.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/backups/..%2Fconfig%2Ftoken")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // 9. Encrypted key-bundle PUT + GET round-trip.
+    let bundle = json!({
+        "version": 1,
+        "kdf": "pbkdf2-hmac-sha256",
+        "iterations": 310000,
+        "salt_b64": "AAAA",
+        "nonce_b64": "BBBB",
+        "ciphertext_b64": "CCCC"
+    })
+    .to_string();
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/v1/key-bundle")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::from(bundle.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/key-bundle")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let fetched = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+    assert_eq!(std::str::from_utf8(&fetched).unwrap(), bundle);
+
+    let _ = std::fs::remove_dir_all(&root);
+}

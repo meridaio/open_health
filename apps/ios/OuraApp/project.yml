@@ -68,7 +68,7 @@ targets:
           - $(SRCROOT)/../../../local/libtorch-ios/pytorch/build_ios/install/include/torch/csrc/api/include
         # no -lc++ here: TorchBridge.mm makes this a C++ target, so Xcode already
         # links libc++ — passing it again makes ld warn about a duplicate library.
-        OTHER_LDFLAGS: [-lsqlite3]
+        OTHER_LDFLAGS: [-lsqlite3, -lz]
         LD_RUNPATH_SEARCH_PATHS: [$(inherited), "@executable_path/Frameworks"]
     sources:
       - path: OuraApp.swift
@@ -102,6 +102,11 @@ targets:
       - path: CrashCatch.h
       - path: Diagnostics.swift
       - path: HealthExport.swift
+      - path: WorkoutStore.swift
+      - path: RunRecorder.swift
+      - path: WorkoutsView.swift
+      - path: BackupManager.swift
+      - path: BackupSettingsView.swift
       - path: ../generated/oura_core.swift
       - path: Assets.xcassets
       # bundled models + data (gitignored local files). oura.db is temporary until the
@@ -123,6 +128,9 @@ targets:
         buildPhase: resources
     dependencies:
       - sdk: HealthKit.framework
+      - sdk: CoreLocation.framework
+      - sdk: MapKit.framework
+      - sdk: Network.framework
       # Rust core (static lib in an xcframework) — link, don't embed
       - framework: ../OuraCore.xcframework
         embed: false

@@ -61,6 +61,23 @@ pub fn hourly_hr_json(db_path: String, tz_offset: i64, days: u32) -> String {
     }
 }
 
+/// Ring-derived heart rate, METs, active calories, and skin temperature across a
+/// workout window `[start_unix, end_unix]` (UTC seconds).
+///
+/// Returns `{ hr_avg, hr_min, hr_max, hr_count, hr_samples, met_avg, met_max,
+/// met_samples, active_kcal, temp_avg_c, coverage_pct }`, or `{ "error": "…" }`.
+#[uniffi::export]
+pub fn workout_ring_metrics_json(db_path: String, start_unix: f64, end_unix: f64) -> String {
+    match oura_summary::workout_metrics::workout_ring_metrics(
+        std::path::Path::new(&db_path),
+        start_unix,
+        end_unix,
+    ) {
+        Ok(v) => v.to_string(),
+        Err(e) => json!({ "error": e.to_string() }).to_string(),
+    }
+}
+
 /// Write a clean single-file copy of the database to `dest_path` — the export half of
 /// backup/restore.
 ///
