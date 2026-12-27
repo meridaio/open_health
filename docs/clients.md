@@ -149,7 +149,7 @@ which is why Oura's own app has no per-night HRV trend either.
 ### iOS-only, not yet on web or Android
 
 - **Metric / imperial units setting**: the iOS profile sheet has a global Units picker
-  (`Units.swift`, stored under the `unitSystem` user default, defaulting to the device
+  (`UnitSystem` in `Theme.swift`, stored under the `unitSystem` user default, defaulting to the device
   region). It converts distance, pace, run splits, elevation, open-water swims, skin
   temperature (and the illness temperature deviation, as a scaled difference), height and
   weight for display only; everything stays stored in SI. The web dashboard and Android
