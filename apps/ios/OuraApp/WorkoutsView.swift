@@ -544,6 +544,8 @@ struct SwimLogSheet: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Obs.canvas.ignoresSafeArea())
             .navigationTitle("Log swim")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
