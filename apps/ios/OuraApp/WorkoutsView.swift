@@ -390,22 +390,22 @@ struct RunRecorderView: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)
             }
-            .navigationTitle("GPS Run")
+            .navigationTitle("New Run")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancel") {
+                        if recorder.state == .idle { dismiss() }
+                        else { showDiscardConfirm = true }
+                    }
+                    .foregroundStyle(Obs.ink)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button { metricUnits.toggle() } label: {
                         Text(metricUnits ? "km" : "mi")
                             .font(Obs.mono(12, .medium))
                             .foregroundStyle(Obs.ink2)
                     }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Close") {
-                        if recorder.state == .idle { dismiss() }
-                        else { showDiscardConfirm = true }
-                    }
-                    .foregroundStyle(Obs.ink)
                 }
             }
             .onAppear { recorder.requestPermission() }
