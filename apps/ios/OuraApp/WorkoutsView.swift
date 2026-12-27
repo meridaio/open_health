@@ -61,7 +61,7 @@ struct WorkoutsHomeSection: View {
             }
 
             if workouts.isEmpty {
-                Text("Record GPS runs with your iPhone or log ring-only swims. Syncing your Gen 4 ring overlays HR and METs automatically.")
+                Text("No workouts yet.")
                     .font(Obs.mono(11))
                     .foregroundStyle(Obs.muted)
                     .fixedSize(horizontal: false, vertical: true)
