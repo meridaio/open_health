@@ -3,6 +3,62 @@ import SQLite3
 
 private let SQLITE_TRANSIENT_DESTRUCTOR = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
+/// Safely replaces a live SQLite database (plus its WAL/SHM sidecars) using a verified
+/// staging file placed in the SAME directory, guaranteeing an atomic same-volume swap
+/// and rolling back sidecars if replacement fails.
+enum AtomicSQLiteFile {
+    static func replace(liveURL: URL, withVerifiedStaging stagedTempURL: URL) throws {
+        let fm = FileManager.default
+        let dir = liveURL.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        // Stage inside the target directory so rename/replace is guaranteed same-filesystem.
+        let nonce = UUID().uuidString
+        let sameDirStaging = dir.appendingPathComponent(".\(liveURL.lastPathComponent).stage-\(nonce)")
+        try? fm.removeItem(at: sameDirStaging)
+        try fm.copyItem(at: stagedTempURL, to: sameDirStaging)
+        defer { try? fm.removeItem(at: sameDirStaging) }
+
+        // Park any existing WAL/SHM sidecars so they cannot replay onto the restored DB,
+        // while keeping them recoverable if replacing the main DB file fails.
+        let sidecarSuffixes = ["-wal", "-shm"]
+        var parkedSidecars: [(original: URL, backup: URL)] = []
+        for suffix in sidecarSuffixes {
+            let orig = URL(fileURLWithPath: liveURL.path + suffix)
+            if fm.fileExists(atPath: orig.path) {
+                let bak = dir.appendingPathComponent(".\(liveURL.lastPathComponent)\(suffix).bak-\(nonce)")
+                try? fm.removeItem(at: bak)
+                try fm.moveItem(at: orig, to: bak)
+                parkedSidecars.append((orig, bak))
+            }
+        }
+
+        do {
+            if fm.fileExists(atPath: liveURL.path) {
+                _ = try fm.replaceItemAt(
+                    liveURL,
+                    withItemAt: sameDirStaging,
+                    backupItemName: nil,
+                    options: .usingNewMetadataOnly
+                )
+            } else {
+                try fm.moveItem(at: sameDirStaging, to: liveURL)
+            }
+            for item in parkedSidecars {
+                try? fm.removeItem(at: item.backup)
+            }
+        } catch {
+            // Roll back parked WAL/SHM sidecars so the live database stays intact.
+            for item in parkedSidecars {
+                if !fm.fileExists(atPath: item.original.path), fm.fileExists(atPath: item.backup.path) {
+                    try? fm.moveItem(at: item.backup, to: item.original)
+                }
+            }
+            throw error
+        }
+    }
+}
+
 enum WorkoutSport: String, Codable, CaseIterable, Identifiable {
     case run
     case swim
@@ -125,21 +181,34 @@ struct RingWorkoutMetrics: Codable, Equatable {
     }
 }
 
-/// Stores user-recorded runs and ring-only swims directly inside `oura.db`, so every
-/// SQLite snapshot uploaded to the FreeBSD backup server captures ring + workout data
-/// atomically in one file.
+/// Stores user-recorded runs, GPS routes, and ring-only swims in their own dedicated
+/// `workouts.db` inside Application Support. Keeping workouts separate from `oura.db`
+/// ensures:
+///   • "Reset local sync data" never wipes runs or swims (which the ring never held)
+///   • "Export data" exports synced ring events only — never leaking home GPS routes
+///   • `BackupManager` backs up and restores `workouts.db` independently and atomically.
 final class WorkoutStore {
     static let shared = WorkoutStore()
     static let didChangeNotification = Notification.Name("openoura.workouts.didChange")
 
+    static var defaultURL: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("workouts.db")
+    }
+
     private let pathProvider: () -> String
-    private let readPathProvider: () -> String
+    private let ringDBPathProvider: () -> String
     private let lock = NSLock()
 
-    init(pathProvider: @escaping () -> String = { DB.url.path },
-         readPathProvider: @escaping () -> String = { DB.readPath() }) {
+    init(pathProvider: @escaping () -> String = { WorkoutStore.defaultURL.path },
+         ringDBPathProvider: @escaping () -> String = { DB.readPath() }) {
         self.pathProvider = pathProvider
-        self.readPathProvider = readPathProvider
+        self.ringDBPathProvider = ringDBPathProvider
+    }
+
+    var databaseURL: URL {
+        URL(fileURLWithPath: pathProvider())
     }
 
     enum StoreError: LocalizedError {
@@ -159,7 +228,7 @@ final class WorkoutStore {
     private func openWritable() throws -> OpaquePointer {
         let path = pathProvider()
         let dir = URL(fileURLWithPath: path).deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var db: OpaquePointer?
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
         guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK, let db else {
@@ -213,6 +282,66 @@ final class WorkoutStore {
         }
     }
 
+    /// Write a clean, single-file consistent copy of `workouts.db` via `VACUUM INTO`.
+    func backup(to destPath: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let src = pathProvider()
+        guard FileManager.default.fileExists(atPath: src) else {
+            throw StoreError.open("no workouts database yet")
+        }
+        try? FileManager.default.removeItem(atPath: destPath)
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(src, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK,
+              let db else {
+            let msg = db.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
+            sqlite3_close(db)
+            throw StoreError.open(msg)
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 5000)
+
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "VACUUM INTO ?1;", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw StoreError.prepare(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, destPath)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw StoreError.exec(String(cString: sqlite3_errmsg(db)))
+        }
+    }
+
+    /// Run `PRAGMA quick_check` on a candidate workouts DB file before restoring it.
+    static func integrityCheck(path: String) throws -> String {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            let msg = db.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
+            sqlite3_close(db)
+            throw StoreError.open(msg)
+        }
+        defer { sqlite3_close(db) }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA quick_check;", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw StoreError.prepare(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW, let ptr = sqlite3_column_text(stmt, 0) else {
+            throw StoreError.exec("quick_check returned no result")
+        }
+        return String(cString: ptr)
+    }
+
+    /// Atomically replace `workouts.db` with a verified staging file under the store lock.
+    func replaceDatabase(withVerifiedStaging stagingURL: URL) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try AtomicSQLiteFile.replace(liveURL: databaseURL, withVerifiedStaging: stagingURL)
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
+        }
+    }
+
     func save(_ workout: PersonalWorkout, points: [RoutePoint] = []) throws {
         lock.lock()
         defer { lock.unlock() }
@@ -252,7 +381,6 @@ final class WorkoutStore {
                 throw StoreError.exec(String(cString: sqlite3_errmsg(db)))
             }
 
-            // Replace route points for this workout if any were supplied.
             var delStmt: OpaquePointer?
             if sqlite3_prepare_v2(db, "DELETE FROM personal_workout_points WHERE workout_id = ?1;", -1, &delStmt, nil) == SQLITE_OK,
                let delStmt {
@@ -306,7 +434,7 @@ final class WorkoutStore {
     func list(sport: WorkoutSport? = nil, limit: Int = 200) -> [PersonalWorkout] {
         lock.lock()
         defer { lock.unlock() }
-        let path = readPathProvider()
+        let path = pathProvider()
         guard FileManager.default.fileExists(atPath: path) else { return [] }
         var db: OpaquePointer?
         guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
@@ -356,7 +484,7 @@ final class WorkoutStore {
     func routePoints(workoutId: String) -> [RoutePoint] {
         lock.lock()
         defer { lock.unlock() }
-        let path = readPathProvider()
+        let path = pathProvider()
         guard FileManager.default.fileExists(atPath: path) else { return [] }
         var db: OpaquePointer?
         guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
@@ -415,9 +543,9 @@ final class WorkoutStore {
     }
 
     /// Overlay ring-recorded HR, METs, active calories, and skin temperature across
-    /// the workout window via the shared Rust `oura-core` FFI.
+    /// the workout window by querying the separate ring database (`oura.db`) via FFI.
     func ringMetrics(for workout: PersonalWorkout) -> RingWorkoutMetrics? {
-        let path = readPathProvider()
+        let path = ringDBPathProvider()
         guard FileManager.default.fileExists(atPath: path) else { return nil }
         let json = workoutRingMetricsJson(
             dbPath: path,

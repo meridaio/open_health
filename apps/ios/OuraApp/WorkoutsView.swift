@@ -422,7 +422,7 @@ struct RunRecorderView: View {
                     }
                 }
             } message: {
-                Text("Your route and splits will save to oura.db. Ring HR and METs will overlay once you sync.")
+                Text("Your route and splits will save to workouts.db (separate from ring sync resets and ring exports). Ring HR and METs will overlay once you sync.")
             }
             .alert("Discard active run?", isPresented: $showDiscardConfirm) {
                 Button("Keep running", role: .cancel) {}

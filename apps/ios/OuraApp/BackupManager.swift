@@ -342,7 +342,8 @@ private enum BackupConfigStore {
     private static let pinKey = "backup.server.pin"
     private static let autoKey = "backup.server.auto-wifi"
     private static let lastAtKey = "backup.last.at"
-    private static let lastHashKey = "backup.last.db-sha256"
+    private static let lastRingHashKey = "backup.last.db-sha256"
+    private static let lastWorkoutsHashKey = "backup.last.workouts-sha256"
 
     static func load() -> BackupServerConfig {
         let d = UserDefaults.standard
@@ -368,13 +369,22 @@ private enum BackupConfigStore {
         return ts > 0 ? Date(timeIntervalSince1970: ts) : nil
     }
 
-    static func loadLastDBHash() -> String? {
-        UserDefaults.standard.string(forKey: lastHashKey)
+    static func loadLastRingDBHash() -> String? {
+        UserDefaults.standard.string(forKey: lastRingHashKey)
     }
 
-    static func recordBackup(dbHash: String, at date: Date = Date()) {
+    static func loadLastWorkoutsDBHash() -> String? {
+        UserDefaults.standard.string(forKey: lastWorkoutsHashKey)
+    }
+
+    static func recordRingBackup(dbHash: String, at date: Date = Date()) {
         UserDefaults.standard.set(date.timeIntervalSince1970, forKey: lastAtKey)
-        UserDefaults.standard.set(dbHash, forKey: lastHashKey)
+        UserDefaults.standard.set(dbHash, forKey: lastRingHashKey)
+    }
+
+    static func recordWorkoutsBackup(dbHash: String, at date: Date = Date()) {
+        UserDefaults.standard.set(date.timeIntervalSince1970, forKey: lastAtKey)
+        UserDefaults.standard.set(dbHash, forKey: lastWorkoutsHashKey)
     }
 
     private static func saveSecret(account: String, value: String) {
@@ -415,6 +425,7 @@ final class BackupManager: ObservableObject {
     @Published private(set) var lastError: String?
     @Published private(set) var lastBackupAt: Date?
     @Published private(set) var snapshots: [RemoteSnapshot] = []
+    @Published private(set) var workoutSnapshots: [RemoteSnapshot] = []
 
     private let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
     private let monitorQueue = DispatchQueue(label: "openoura.backup.wifi")
@@ -422,6 +433,7 @@ final class BackupManager: ObservableObject {
     enum BackupError: LocalizedError {
         case notConfigured
         case badURL
+        case syncInProgress
         case serverError(Int, String)
         case hashMismatch
         case corruptDatabase(String)
@@ -430,6 +442,7 @@ final class BackupManager: ObservableObject {
             switch self {
             case .notConfigured: return "Configure your FreeBSD backup server first."
             case .badURL: return "Invalid server URL."
+            case .syncInProgress: return "Wait for the ring sync to finish before restoring."
             case .serverError(let code, let body): return "Server returned HTTP \(code): \(body)"
             case .hashMismatch: return "Downloaded backup failed SHA-256 verification."
             case .corruptDatabase(let msg): return "Backup failed SQLite integrity check: \(msg)"
@@ -510,7 +523,35 @@ final class BackupManager: ObservableObject {
         }
     }
 
-    /// Create an atomic `VACUUM INTO` SQLite snapshot, gzip it, and upload to FreeBSD.
+    private func uploadPreparedSnapshot(
+        gz: Data,
+        gzSha: String,
+        dbSha: String,
+        path: String
+    ) async throws -> RemoteSnapshot {
+        var req = try authedRequest(path, method: "POST")
+        req.setValue("application/gzip", forHTTPHeaderField: "Content-Type")
+        req.setValue(gzSha, forHTTPHeaderField: "X-Backup-SHA256")
+        req.setValue(dbSha, forHTTPHeaderField: "X-Backup-DB-SHA256")
+        req.setValue(UIDevice.current.identifierForVendor?.uuidString ?? "iphone", forHTTPHeaderField: "X-Device-ID")
+        let shortVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1"
+        req.setValue(shortVer, forHTTPHeaderField: "X-App-Version")
+        req.setValue("1", forHTTPHeaderField: "X-Schema-Version")
+        req.httpBody = gz
+
+        let session = makeSession(timeout: 120)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else { throw BackupError.badURL }
+        guard http.statusCode == 201 || http.statusCode == 200 else {
+            let msg = String(data: data, encoding: .utf8) ?? ""
+            throw BackupError.serverError(http.statusCode, msg)
+        }
+        return try JSONDecoder().decode(RemoteSnapshot.self, from: data)
+    }
+
+    /// Create atomic `VACUUM INTO` snapshots of `oura.db` and `workouts.db`, gzip them,
+    /// and upload whichever changed to your FreeBSD server.
     @MainActor
     @discardableResult
     func backupNow(force: Bool = true) async -> Bool {
@@ -521,60 +562,78 @@ final class BackupManager: ObservableObject {
         guard !busy else { return false }
         busy = true
         lastError = nil
-        statusMessage = "Snapshotting database…"
+        statusMessage = "Snapshotting databases…"
         defer { busy = false }
 
         do {
-            let dbPath = DB.url.path
-            guard FileManager.default.fileExists(atPath: dbPath) else {
+            let ringPath = DB.url.path
+            let workoutsPath = WorkoutStore.shared.databaseURL.path
+            let hasRing = FileManager.default.fileExists(atPath: ringPath)
+            let hasWorkouts = FileManager.default.fileExists(atPath: workoutsPath)
+
+            guard hasRing || hasWorkouts else {
                 statusMessage = "Nothing to back up yet."
                 return false
             }
 
-            let prepared: (gz: Data, gzSha: String, dbSha: String) = try await Task.detached(priority: .userInitiated) {
-                let tmp = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("oura-upload-\(UUID().uuidString).db")
-                defer { try? FileManager.default.removeItem(at: tmp) }
-                _ = try backupDatabase(dbPath: dbPath, destPath: tmp.path)
-                let raw = try Data(contentsOf: tmp)
-                let dbSha = SHA256.hash(data: raw).map { String(format: "%02x", $0) }.joined()
-                let gz = try GzipCodec.compress(raw)
-                let gzSha = SHA256.hash(data: gz).map { String(format: "%02x", $0) }.joined()
-                return (gz, gzSha, dbSha)
-            }.value
+            var uploadedParts: [String] = []
+            var anyUploaded = false
 
-            if !force, BackupConfigStore.loadLastDBHash() == prepared.dbSha {
-                statusMessage = "Server already has the latest data."
-                return true
+            if hasRing {
+                let prepared: (gz: Data, gzSha: String, dbSha: String) = try await Task.detached(priority: .userInitiated) {
+                    let tmp = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("oura-upload-\(UUID().uuidString).db")
+                    defer { try? FileManager.default.removeItem(at: tmp) }
+                    _ = try backupDatabase(dbPath: ringPath, destPath: tmp.path)
+                    let raw = try Data(contentsOf: tmp)
+                    let dbSha = SHA256.hash(data: raw).map { String(format: "%02x", $0) }.joined()
+                    let gz = try GzipCodec.compress(raw)
+                    let gzSha = SHA256.hash(data: gz).map { String(format: "%02x", $0) }.joined()
+                    return (gz, gzSha, dbSha)
+                }.value
+
+                if force || BackupConfigStore.loadLastRingDBHash() != prepared.dbSha {
+                    statusMessage = "Uploading ring DB (\(ByteCountFormatter.string(fromByteCount: Int64(prepared.gz.count), countStyle: .file)))…"
+                    let meta = try await uploadPreparedSnapshot(
+                        gz: prepared.gz, gzSha: prepared.gzSha, dbSha: prepared.dbSha, path: "/v1/backups"
+                    )
+                    BackupConfigStore.recordRingBackup(dbHash: prepared.dbSha)
+                    lastBackupAt = Date()
+                    anyUploaded = true
+                    uploadedParts.append("\(meta.event_count) events")
+                    dlog("backup", "uploaded ring snapshot \(meta.id) (\(meta.compressed_bytes) B)")
+                }
             }
 
-            statusMessage = "Uploading \(ByteCountFormatter.string(fromByteCount: Int64(prepared.gz.count), countStyle: .file))…"
+            if hasWorkouts {
+                let prepared: (gz: Data, gzSha: String, dbSha: String) = try await Task.detached(priority: .userInitiated) {
+                    let tmp = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("workouts-upload-\(UUID().uuidString).db")
+                    defer { try? FileManager.default.removeItem(at: tmp) }
+                    try WorkoutStore.shared.backup(to: tmp.path)
+                    let raw = try Data(contentsOf: tmp)
+                    let dbSha = SHA256.hash(data: raw).map { String(format: "%02x", $0) }.joined()
+                    let gz = try GzipCodec.compress(raw)
+                    let gzSha = SHA256.hash(data: gz).map { String(format: "%02x", $0) }.joined()
+                    return (gz, gzSha, dbSha)
+                }.value
 
-            var req = try authedRequest("/v1/backups", method: "POST")
-            req.setValue("application/gzip", forHTTPHeaderField: "Content-Type")
-            req.setValue(prepared.gzSha, forHTTPHeaderField: "X-Backup-SHA256")
-            req.setValue(prepared.dbSha, forHTTPHeaderField: "X-Backup-DB-SHA256")
-            req.setValue(UIDevice.current.identifierForVendor?.uuidString ?? "iphone", forHTTPHeaderField: "X-Device-ID")
-            let shortVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1"
-            req.setValue(shortVer, forHTTPHeaderField: "X-App-Version")
-            req.setValue("1", forHTTPHeaderField: "X-Schema-Version")
-            req.httpBody = prepared.gz
-
-            let session = makeSession(timeout: 120)
-            defer { session.finishTasksAndInvalidate() }
-            let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse else { throw BackupError.badURL }
-            guard http.statusCode == 201 || http.statusCode == 200 else {
-                let msg = String(data: data, encoding: .utf8) ?? ""
-                throw BackupError.serverError(http.statusCode, msg)
+                if force || BackupConfigStore.loadLastWorkoutsDBHash() != prepared.dbSha {
+                    statusMessage = "Uploading workouts DB (\(ByteCountFormatter.string(fromByteCount: Int64(prepared.gz.count), countStyle: .file)))…"
+                    let meta = try await uploadPreparedSnapshot(
+                        gz: prepared.gz, gzSha: prepared.gzSha, dbSha: prepared.dbSha, path: "/v1/workouts/backups"
+                    )
+                    BackupConfigStore.recordWorkoutsBackup(dbHash: prepared.dbSha)
+                    lastBackupAt = Date()
+                    anyUploaded = true
+                    uploadedParts.append("\(meta.workout_count) workouts")
+                    dlog("backup", "uploaded workouts snapshot \(meta.id) (\(meta.compressed_bytes) B)")
+                }
             }
 
-            let meta = try JSONDecoder().decode(RemoteSnapshot.self, from: data)
-            let now = Date()
-            BackupConfigStore.recordBackup(dbHash: prepared.dbSha, at: now)
-            lastBackupAt = now
-            statusMessage = "Backed up (\(meta.event_count) events · \(meta.workout_count) workouts)"
-            dlog("backup", "uploaded snapshot \(meta.id) (\(meta.compressed_bytes) B)")
+            statusMessage = anyUploaded
+                ? "Backed up (\(uploadedParts.joined(separator: " · ")))"
+                : "Server already has the latest data."
             return true
         } catch {
             lastError = error.localizedDescription
@@ -588,79 +647,139 @@ final class BackupManager: ObservableObject {
     func refreshSnapshots() async {
         guard config.isConfigured else { return }
         do {
-            let req = try authedRequest("/v1/backups")
             let session = makeSession(timeout: 15)
             defer { session.finishTasksAndInvalidate() }
-            let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse else { throw BackupError.badURL }
+
+            let ringReq = try authedRequest("/v1/backups")
+            let (ringData, ringResp) = try await session.data(for: ringReq)
+            guard let http = ringResp as? HTTPURLResponse else { throw BackupError.badURL }
             guard http.statusCode == 200 else {
-                let msg = String(data: data, encoding: .utf8) ?? ""
+                let msg = String(data: ringData, encoding: .utf8) ?? ""
                 throw BackupError.serverError(http.statusCode, msg)
             }
-            let list = try JSONDecoder().decode(RemoteSnapshotList.self, from: data)
-            snapshots = list.snapshots
+            snapshots = try JSONDecoder().decode(RemoteSnapshotList.self, from: ringData).snapshots
+
+            // Older servers without /v1/workouts/backups simply leave workoutSnapshots empty.
+            if let wReq = try? authedRequest("/v1/workouts/backups"),
+               let (wData, wResp) = try? await session.data(for: wReq),
+               let wHttp = wResp as? HTTPURLResponse, wHttp.statusCode == 200,
+               let wList = try? JSONDecoder().decode(RemoteSnapshotList.self, from: wData) {
+                workoutSnapshots = wList.snapshots
+            }
             lastError = nil
         } catch {
             lastError = error.localizedDescription
         }
     }
 
-    /// Download, verify SHA-256 + SQLite `quick_check`, and atomically restore `oura.db`.
+    private func downloadAndVerify(endpointPath: String) async throws -> (stagingURL: URL, dbSha: String) {
+        let req = try authedRequest(endpointPath)
+        let session = makeSession(timeout: 120)
+        defer { session.finishTasksAndInvalidate() }
+        let (gzData, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else { throw BackupError.badURL }
+        guard http.statusCode == 200 else {
+            let msg = String(data: gzData, encoding: .utf8) ?? ""
+            throw BackupError.serverError(http.statusCode, msg)
+        }
+
+        let expectedGzSha = http.value(forHTTPHeaderField: "X-Backup-SHA256")?.lowercased()
+        let expectedDbSha = http.value(forHTTPHeaderField: "X-Backup-DB-SHA256")?.lowercased()
+
+        return try await Task.detached(priority: .userInitiated) {
+            let actualGzSha = SHA256.hash(data: gzData).map { String(format: "%02x", $0) }.joined()
+            if let expectedGzSha, !expectedGzSha.isEmpty, actualGzSha != expectedGzSha {
+                throw BackupError.hashMismatch
+            }
+            let rawDB = try GzipCodec.decompress(gzData)
+            let actualDbSha = SHA256.hash(data: rawDB).map { String(format: "%02x", $0) }.joined()
+            if let expectedDbSha, !expectedDbSha.isEmpty, actualDbSha != expectedDbSha {
+                throw BackupError.hashMismatch
+            }
+
+            let staging = FileManager.default.temporaryDirectory
+                .appendingPathComponent("oura-restore-\(UUID().uuidString).db")
+            try rawDB.write(to: staging, options: .atomic)
+            return (staging, actualDbSha)
+        }.value
+    }
+
+    /// Download, verify SHA-256 + SQLite integrity, acquire `WorkGate`, and atomically
+    /// swap `oura.db` without ever deleting the live database first. Refuses to run while
+    /// a ring sync is active.
     @MainActor
-    func restoreSnapshot(id: String) async throws -> String {
+    func restoreSnapshot(id: String, ring: RingSync) async throws -> String {
+        guard config.isConfigured else { throw BackupError.notConfigured }
+        guard !ring.busy else { throw BackupError.syncInProgress }
+        guard !busy else { throw BackupError.serverError(409, "Backup operation already running") }
+        busy = true
+        lastError = nil
+        statusMessage = "Downloading ring backup…"
+        defer { busy = false }
+
+        do {
+            let (staging, actualDbSha) = try await downloadAndVerify(endpointPath: "/v1/backups/\(id)")
+            defer { try? FileManager.default.removeItem(at: staging) }
+
+            statusMessage = "Verifying integrity…"
+            let verdict = try await Task.detached(priority: .userInitiated) {
+                try databaseIntegrity(dbPath: staging.path)
+            }.value
+            guard verdict.lowercased().contains("ok") else {
+                throw BackupError.corruptDatabase(verdict)
+            }
+
+            statusMessage = "Waiting for database lock…"
+            await WorkGate.shared.acquire()
+            defer { Task { await WorkGate.shared.release() } }
+
+            // Re-check after acquiring WorkGate in case a sync started while downloading.
+            guard !ring.busy else { throw BackupError.syncInProgress }
+            WorkCoordinator.shared.invalidateAnalysis()
+
+            statusMessage = "Replacing ring database…"
+            try await Task.detached(priority: .userInitiated) {
+                try AtomicSQLiteFile.replace(liveURL: DB.url, withVerifiedStaging: staging)
+                BackupConfigStore.recordRingBackup(dbHash: actualDbSha)
+            }.value
+
+            statusMessage = "Restored ring database from home server."
+            dlog("backup", "atomically restored ring snapshot \(id)")
+            return "Restored ring backup \(id) successfully."
+        } catch {
+            lastError = error.localizedDescription
+            statusMessage = ""
+            throw error
+        }
+    }
+
+    /// Download, verify SHA-256 + `PRAGMA quick_check`, and atomically replace `workouts.db`.
+    @MainActor
+    func restoreWorkoutsSnapshot(id: String) async throws -> String {
         guard config.isConfigured else { throw BackupError.notConfigured }
         guard !busy else { throw BackupError.serverError(409, "Backup operation already running") }
         busy = true
         lastError = nil
-        statusMessage = "Downloading backup…"
+        statusMessage = "Downloading workouts backup…"
         defer { busy = false }
 
         do {
-            let req = try authedRequest("/v1/backups/\(id)")
-            let session = makeSession(timeout: 120)
-            defer { session.finishTasksAndInvalidate() }
-            let (gzData, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse else { throw BackupError.badURL }
-            guard http.statusCode == 200 else {
-                let msg = String(data: gzData, encoding: .utf8) ?? ""
-                throw BackupError.serverError(http.statusCode, msg)
-            }
+            let (staging, actualDbSha) = try await downloadAndVerify(endpointPath: "/v1/workouts/backups/\(id)")
+            defer { try? FileManager.default.removeItem(at: staging) }
 
-            let expectedGzSha = http.value(forHTTPHeaderField: "X-Backup-SHA256")?.lowercased()
-            let expectedDbSha = http.value(forHTTPHeaderField: "X-Backup-DB-SHA256")?.lowercased()
-
-            statusMessage = "Verifying & restoring…"
-
+            statusMessage = "Verifying workouts integrity…"
             try await Task.detached(priority: .userInitiated) {
-                let actualGzSha = SHA256.hash(data: gzData).map { String(format: "%02x", $0) }.joined()
-                if let expectedGzSha, !expectedGzSha.isEmpty, actualGzSha != expectedGzSha {
-                    throw BackupError.hashMismatch
-                }
-                let rawDB = try GzipCodec.decompress(gzData)
-                let actualDbSha = SHA256.hash(data: rawDB).map { String(format: "%02x", $0) }.joined()
-                if let expectedDbSha, !expectedDbSha.isEmpty, actualDbSha != expectedDbSha {
-                    throw BackupError.hashMismatch
-                }
-
-                let staging = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("oura-restore-\(UUID().uuidString).db")
-                defer { try? FileManager.default.removeItem(at: staging) }
-                try rawDB.write(to: staging, options: .atomic)
-
-                let verdict = try databaseIntegrity(dbPath: staging.path)
+                let verdict = try WorkoutStore.integrityCheck(path: staging.path)
                 guard verdict.lowercased().contains("ok") else {
                     throw BackupError.corruptDatabase(verdict)
                 }
-
-                try DB.resetWritableStore()
-                try FileManager.default.copyItem(at: staging, to: DB.url)
-                BackupConfigStore.recordBackup(dbHash: actualDbSha)
+                try WorkoutStore.shared.replaceDatabase(withVerifiedStaging: staging)
+                BackupConfigStore.recordWorkoutsBackup(dbHash: actualDbSha)
             }.value
 
-            statusMessage = "Restored from home server."
-            NotificationCenter.default.post(name: WorkoutStore.didChangeNotification, object: nil)
-            dlog("backup", "restored snapshot \(id)")
-            return "Restored backup \(id) successfully."
+            statusMessage = "Restored workouts from home server."
+            dlog("backup", "atomically restored workouts snapshot \(id)")
+            return "Restored workouts backup \(id) successfully."
         } catch {
             lastError = error.localizedDescription
             statusMessage = ""

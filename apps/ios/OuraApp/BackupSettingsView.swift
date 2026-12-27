@@ -3,6 +3,7 @@ import SwiftUI
 /// Settings & restore screen for your FreeBSD home backup server.
 /// Reachable from `SyncView` → "Home server backup".
 struct BackupSettingsView: View {
+    @ObservedObject var ring: RingSync
     let onRestored: () -> Void
 
     @ObservedObject private var backup = BackupManager.shared
@@ -13,10 +14,15 @@ struct BackupSettingsView: View {
     @State private var autoWifi = true
     @State private var showToken = false
     @State private var healthNote: String?
-    @State private var pendingRestore: RemoteSnapshot?
+    @State private var pendingRestore: PendingRestore?
     @State private var keySheetMode: KeySheetMode?
     @State private var keyPassphrase = ""
     @State private var keyActionNote: String?
+
+    enum PendingRestore {
+        case ring(RemoteSnapshot)
+        case workouts(RemoteSnapshot)
+    }
 
     enum KeySheetMode: Identifiable {
         case upload, restore
@@ -40,6 +46,7 @@ struct BackupSettingsView: View {
                 actionsSection
                 encryptedKeySection
                 snapshotsSection
+                workoutSnapshotsSection
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 16)
@@ -57,20 +64,30 @@ struct BackupSettingsView: View {
         )) {
             Button("Cancel", role: .cancel) { pendingRestore = nil }
             Button("Restore", role: .destructive) {
-                guard let snap = pendingRestore else { return }
+                guard let target = pendingRestore else { return }
                 pendingRestore = nil
                 Task {
                     do {
-                        _ = try await backup.restoreSnapshot(id: snap.id)
-                        onRestored()
+                        switch target {
+                        case .ring(let snap):
+                            _ = try await backup.restoreSnapshot(id: snap.id, ring: ring)
+                            onRestored()
+                        case .workouts(let snap):
+                            _ = try await backup.restoreWorkoutsSnapshot(id: snap.id)
+                        }
                     } catch {
                         // Error is published on backup.lastError
                     }
                 }
             }
         } message: {
-            if let snap = pendingRestore {
-                Text("Replaces this iPhone's oura.db with the snapshot from \(Self.dateFmt.string(from: snap.createdDate)) (\(snap.event_count) ring events, \(snap.workout_count) workouts).")
+            switch pendingRestore {
+            case .ring(let snap):
+                Text("Atomically replaces this iPhone's ring database (oura.db) with the snapshot from \(Self.dateFmt.string(from: snap.createdDate)) (\(snap.event_count) ring events). Your runs and swims in workouts.db are untouched.")
+            case .workouts(let snap):
+                Text("Atomically replaces this iPhone's workouts database (workouts.db) with the snapshot from \(Self.dateFmt.string(from: snap.createdDate)) (\(snap.workout_count) workouts). Your ring events are untouched.")
+            case nil:
+                Text("")
             }
         }
         .sheet(item: $keySheetMode) { mode in
@@ -308,7 +325,7 @@ struct BackupSettingsView: View {
     private var snapshotsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                ObsTag("snapshots on server", icon: "clock.arrow.circlepath")
+                ObsTag("ring snapshots (oura.db)", icon: "clock.arrow.circlepath")
                 Spacer()
                 Button("Refresh") { Task { await backup.refreshSnapshots() } }
                     .font(Obs.mono(11))
@@ -316,8 +333,14 @@ struct BackupSettingsView: View {
                     .disabled(!backup.config.isConfigured || backup.busy)
             }
 
+            if ring.busy {
+                Text("Ring sync is in progress — restore is paused until sync finishes.")
+                    .font(Obs.mono(11))
+                    .foregroundStyle(Obs.bad)
+            }
+
             if backup.snapshots.isEmpty {
-                Text("No snapshots found on server yet.")
+                Text("No ring snapshots found on server yet.")
                     .font(Obs.mono(12))
                     .foregroundStyle(Obs.muted)
                     .obsCard()
@@ -329,12 +352,52 @@ struct BackupSettingsView: View {
                                 Text(Self.dateFmt.string(from: snap.createdDate))
                                     .font(Obs.mono(12, .medium))
                                     .foregroundStyle(Obs.ink)
-                                Text("\(snap.event_count) events · \(snap.workout_count) workouts · \(ByteCountFormatter.string(fromByteCount: Int64(snap.compressed_bytes), countStyle: .file))")
+                                Text("\(snap.event_count) events · \(ByteCountFormatter.string(fromByteCount: Int64(snap.compressed_bytes), countStyle: .file))")
                                     .font(Obs.mono(10))
                                     .foregroundStyle(Obs.muted)
                             }
                             Spacer()
-                            Button("Restore") { pendingRestore = snap }
+                            Button("Restore") { pendingRestore = .ring(snap) }
+                                .font(Obs.mono(11, .semibold))
+                                .foregroundStyle(Obs.ink)
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Obs.rule))
+                                .disabled(backup.busy || ring.busy)
+                        }
+                        .padding(.vertical, 10)
+                        if idx < min(backup.snapshots.count, 20) - 1 {
+                            Rectangle().fill(Obs.rule).frame(height: 0.6)
+                        }
+                    }
+                }
+                .obsCard(padding: 14)
+            }
+        }
+    }
+
+    private var workoutSnapshotsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ObsTag("workouts snapshots (workouts.db)", icon: "figure.run")
+
+            if backup.workoutSnapshots.isEmpty {
+                Text("No workouts snapshots found on server yet.")
+                    .font(Obs.mono(12))
+                    .foregroundStyle(Obs.muted)
+                    .obsCard()
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(backup.workoutSnapshots.prefix(20).enumerated()), id: \.element.id) { idx, snap in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(Self.dateFmt.string(from: snap.createdDate))
+                                    .font(Obs.mono(12, .medium))
+                                    .foregroundStyle(Obs.ink)
+                                Text("\(snap.workout_count) workouts · \(ByteCountFormatter.string(fromByteCount: Int64(snap.compressed_bytes), countStyle: .file))")
+                                    .font(Obs.mono(10))
+                                    .foregroundStyle(Obs.muted)
+                            }
+                            Spacer()
+                            Button("Restore") { pendingRestore = .workouts(snap) }
                                 .font(Obs.mono(11, .semibold))
                                 .foregroundStyle(Obs.ink)
                                 .padding(.horizontal, 10).padding(.vertical, 6)
@@ -342,7 +405,7 @@ struct BackupSettingsView: View {
                                 .disabled(backup.busy)
                         }
                         .padding(.vertical, 10)
-                        if idx < min(backup.snapshots.count, 20) - 1 {
+                        if idx < min(backup.workoutSnapshots.count, 20) - 1 {
                             Rectangle().fill(Obs.rule).frame(height: 0.6)
                         }
                     }

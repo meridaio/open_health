@@ -193,6 +193,7 @@ async fn main() -> Result<()> {
                 ));
             }
             let store = BackupStore::new(data_dir.clone(), retain)?;
+            let workouts_store = BackupStore::new_in_subdir(data_dir.clone(), "workouts", retain)?;
             let tok_path = token_file.unwrap_or_else(|| config::token_path(&data_dir));
             let token = config::load_token(&tok_path)?;
             let cert_file = tls_cert.unwrap_or_else(|| config::cert_path(&data_dir));
@@ -205,6 +206,7 @@ async fn main() -> Result<()> {
 
             let state = Arc::new(AppState {
                 store,
+                workouts_store,
                 bearer_token: token,
                 cert_sha256: cert_sha256.clone(),
             });

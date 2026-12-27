@@ -11,7 +11,7 @@ final class PersonalFeaturesTests: XCTestCase {
     func testWorkoutStoreSaveListFilterAndGPX() throws {
         let path = tempDBPath("workouts")
         defer { try? FileManager.default.removeItem(atPath: path) }
-        let store = WorkoutStore(pathProvider: { path }, readPathProvider: { path })
+        let store = WorkoutStore(pathProvider: { path }, ringDBPathProvider: { path })
 
         let run = PersonalWorkout(
             id: "run-1",
@@ -67,6 +67,13 @@ final class PersonalFeaturesTests: XCTestCase {
         XCTAssertEqual(loadedPts.count, 2)
         XCTAssertEqual(loadedPts[0].lat, 37.7749, accuracy: 1e-6)
 
+        // Verify VACUUM INTO backup + PRAGMA quick_check + atomic replace.
+        let backupPath = tempDBPath("workouts-backup")
+        defer { try? FileManager.default.removeItem(atPath: backupPath) }
+        try store.backup(to: backupPath)
+        let verdict = try WorkoutStore.integrityCheck(path: backupPath)
+        XCTAssertEqual(verdict.lowercased(), "ok")
+
         let gpx = WorkoutStore.makeGPX(workout: run, points: loadedPts)
         XCTAssertTrue(gpx.contains("<gpx version=\"1.1\""))
         XCTAssertTrue(gpx.contains("lat=\"37.7749000\""))
@@ -74,6 +81,67 @@ final class PersonalFeaturesTests: XCTestCase {
         try store.delete(id: "run-1")
         XCTAssertEqual(store.list().count, 1)
         XCTAssertTrue(store.routePoints(workoutId: "run-1").isEmpty)
+
+        // Atomically restore from the backup made before deletion -> both workouts return.
+        try store.replaceDatabase(withVerifiedStaging: URL(fileURLWithPath: backupPath))
+        XCTAssertEqual(store.list().count, 2)
+        XCTAssertEqual(store.routePoints(workoutId: "run-1").count, 2)
+    }
+
+    func testAtomicReplacePreservesLiveDBWhenStagingMissing() throws {
+        let livePath = tempDBPath("atomic-live")
+        defer { try? FileManager.default.removeItem(atPath: livePath) }
+        let store = WorkoutStore(pathProvider: { livePath }, ringDBPathProvider: { livePath })
+        let swim = PersonalWorkout(
+            id: "keep-me",
+            sport: .swim,
+            startUnix: 1_750_010_000,
+            endUnix: 1_750_011_800,
+            durationSeconds: 1800,
+            distanceMeters: 1000,
+            elevationGainMeters: nil,
+            poolLengthMeters: 25.0,
+            laps: 40,
+            stroke: "Freestyle",
+            notes: nil,
+            createdUnix: 1_750_011_805
+        )
+        try store.save(swim)
+
+        let missing = URL(fileURLWithPath: tempDBPath("does-not-exist"))
+        XCTAssertThrowsError(try AtomicSQLiteFile.replace(liveURL: URL(fileURLWithPath: livePath), withVerifiedStaging: missing))
+        // Original database must remain intact after failed replace.
+        XCTAssertEqual(store.list().map(\.id), ["keep-me"])
+    }
+
+    func testRunRecorderFailedFinishPausesCleanlyWithoutDoubleCounting() throws {
+        let recorder = RunRecorder()
+        recorder.start()
+        Thread.sleep(forTimeInterval: 1.1)
+
+        // Create a file where a directory is expected so store.save() fails.
+        let blocker = tempDBPath("blocker-file")
+        FileManager.default.createFile(atPath: blocker, contents: Data("x".utf8))
+        defer { try? FileManager.default.removeItem(atPath: blocker) }
+        let badStore = WorkoutStore(pathProvider: { blocker + "/impossible.db" }, ringDBPathProvider: { blocker })
+
+        XCTAssertThrowsError(try recorder.finish(notes: "retry test", store: badStore))
+        // After a failed save, recorder must be honestly paused, NOT running.
+        XCTAssertEqual(recorder.state, .paused)
+        let frozenAfterFailure = recorder.elapsedSeconds
+        XCTAssertGreaterThan(frozenAfterFailure, 1.0)
+
+        Thread.sleep(forTimeInterval: 0.3)
+        // Elapsed time must not advance while paused, and retry must not double-count.
+        XCTAssertEqual(recorder.elapsedSeconds, frozenAfterFailure, accuracy: 0.001)
+
+        let goodPath = tempDBPath("good-retry")
+        defer { try? FileManager.default.removeItem(atPath: goodPath) }
+        let goodStore = WorkoutStore(pathProvider: { goodPath }, ringDBPathProvider: { goodPath })
+        let saved = try recorder.finish(notes: "retry test", store: goodStore)
+        XCTAssertEqual(recorder.state, .idle)
+        XCTAssertEqual(saved.durationSeconds, frozenAfterFailure, accuracy: 0.01)
+        XCTAssertEqual(goodStore.list().count, 1)
     }
 
     func testGzipCodecRoundTripAndRFC1952Header() throws {

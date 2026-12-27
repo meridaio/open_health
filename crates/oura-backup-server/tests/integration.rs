@@ -125,8 +125,10 @@ async fn init_tls_and_full_backup_restore_lifecycle() {
 
     // Retention = 2 so we can verify pruning on upload #3.
     let store = BackupStore::new(root.clone(), 2).unwrap();
+    let workouts_store = BackupStore::new_in_subdir(root.clone(), "workouts", 2).unwrap();
     let state = Arc::new(AppState {
         store,
+        workouts_store,
         bearer_token: init.token.clone(),
         cert_sha256: Some(cert_pin.clone()),
     });
@@ -296,6 +298,65 @@ async fn init_tls_and_full_backup_restore_lifecycle() {
     assert_eq!(res.status(), StatusCode::OK);
     let fetched = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
     assert_eq!(std::str::from_utf8(&fetched).unwrap(), bundle);
+
+    // 10. Standalone workouts.db (no `events` table) uploads & restores via /v1/workouts/backups.
+    let w_db = root.join("workouts-only.sqlite");
+    {
+        let conn = Connection::open(&w_db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE personal_workouts (
+                id TEXT PRIMARY KEY,
+                sport TEXT NOT NULL,
+                start_unix REAL NOT NULL,
+                end_unix REAL NOT NULL,
+                duration_s REAL NOT NULL,
+                created_unix REAL NOT NULL
+            );
+            INSERT INTO personal_workouts VALUES ('swim-99', 'swim', 1750000000, 1750001800, 1800, 1750001805);",
+        )
+        .unwrap();
+    }
+    let raw_w = std::fs::read(&w_db).unwrap();
+    let w_db_sha = hex::encode(Sha256::digest(&raw_w));
+    let mut w_enc = GzEncoder::new(Vec::new(), Compression::default());
+    w_enc.write_all(&raw_w).unwrap();
+    let w_gz = w_enc.finish().unwrap();
+    let w_gz_sha = hex::encode(Sha256::digest(&w_gz));
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/workouts/backups")
+                .header(header::AUTHORIZATION, &auth)
+                .header("x-backup-sha256", &w_gz_sha)
+                .header("x-backup-db-sha256", &w_db_sha)
+                .body(Body::from(w_gz.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let w_meta: Value =
+        serde_json::from_slice(&to_bytes(res.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+    assert_eq!(w_meta["event_count"], 0);
+    assert_eq!(w_meta["workout_count"], 1);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/workouts/backups/latest")
+                .header(header::AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let w_dl = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
+    assert_eq!(w_dl.as_ref(), w_gz.as_slice());
 
     let _ = std::fs::remove_dir_all(&root);
 }

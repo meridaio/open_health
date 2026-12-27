@@ -31,6 +31,7 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var timer: Timer?
     private var startedAt: Date?
     private var activeSegmentStart: Date?
+    private var lastPausedAt: Date?
     private var accumulatedActiveSeconds: Double = 0
     private var lastAcceptedLocation: CLLocation?
     private var lastElevationReference: Double?
@@ -65,6 +66,7 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
         startedAt = Date()
         activeSegmentStart = startedAt
+        lastPausedAt = nil
         accumulatedActiveSeconds = 0
         elapsedSeconds = 0
         distanceMeters = 0
@@ -87,22 +89,27 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     func pause() {
         guard state == .running else { return }
+        let now = Date()
         if let seg = activeSegmentStart {
-            accumulatedActiveSeconds += Date().timeIntervalSince(seg)
+            accumulatedActiveSeconds += now.timeIntervalSince(seg)
             elapsedSeconds = accumulatedActiveSeconds
         }
+        lastPausedAt = now
         activeSegmentStart = nil
         lastAcceptedLocation = nil
         currentPaceSecPerKm = nil
         state = .paused
         manager.stopUpdatingLocation()
+        configureBackgroundUpdates(enabled: false)
         stopTimer()
     }
 
     func resume() {
         guard state == .paused else { return }
         activeSegmentStart = Date()
+        lastPausedAt = nil
         state = .running
+        configureBackgroundUpdates(enabled: true)
         manager.startUpdatingLocation()
         startTimer()
     }
@@ -114,6 +121,7 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         state = .idle
         startedAt = nil
         activeSegmentStart = nil
+        lastPausedAt = nil
         accumulatedActiveSeconds = 0
         elapsedSeconds = 0
         distanceMeters = 0
@@ -128,23 +136,24 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     @discardableResult
     func finish(notes: String? = nil, store: WorkoutStore = .shared) throws -> PersonalWorkout {
-        if state == .running, let seg = activeSegmentStart {
-            accumulatedActiveSeconds += Date().timeIntervalSince(seg)
-            elapsedSeconds = accumulatedActiveSeconds
+        // Transition cleanly into `.paused` first so elapsed time is frozen ONCE and
+        // activeSegmentStart is cleared. If `store.save` throws, the UI honestly shows
+        // the run as paused (matching stopped GPS/timer) and retrying `finish` never
+        // double-counts the final segment.
+        if state == .running {
+            pause()
         }
-        stopTimer()
-        manager.stopUpdatingLocation()
-        configureBackgroundUpdates(enabled: false)
 
-        let end = Date()
-        let start = startedAt ?? end.addingTimeInterval(-max(elapsedSeconds, 1))
+        let end = lastPausedAt ?? Date()
+        let frozenDuration = max(accumulatedActiveSeconds, 1)
+        let start = startedAt ?? end.addingTimeInterval(-frozenDuration)
         let recordedPoints = points
         let workout = PersonalWorkout(
             id: UUID().uuidString,
             sport: .run,
             startUnix: start.timeIntervalSince1970,
             endUnix: end.timeIntervalSince1970,
-            durationSeconds: max(elapsedSeconds, 1),
+            durationSeconds: frozenDuration,
             distanceMeters: distanceMeters > 0 ? distanceMeters : nil,
             elevationGainMeters: elevationGainMeters > 0 ? elevationGainMeters : nil,
             poolLengthMeters: nil,
@@ -155,7 +164,7 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         )
 
         try store.save(workout, points: recordedPoints)
-        dlog("workout", "saved run distance=\(Int(distanceMeters))m duration=\(Int(elapsedSeconds))s pts=\(recordedPoints.count)")
+        dlog("workout", "saved run distance=\(Int(distanceMeters))m duration=\(Int(frozenDuration))s pts=\(recordedPoints.count)")
         discard()
         return workout
     }

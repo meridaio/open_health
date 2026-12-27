@@ -453,7 +453,7 @@ struct SyncView: View {
             }
             VStack(spacing: 0) {
                 NavigationLink {
-                    BackupSettingsView(onRestored: onReset)
+                    BackupSettingsView(ring: ring, onRestored: onReset)
                 } label: {
                     SupportRowLabel(icon: "externaldrive.connected.to.line.below",
                                     title: "Home server backup",

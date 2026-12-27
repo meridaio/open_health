@@ -21,6 +21,7 @@ use crate::storage::{BackupStore, UploadHeaders};
 
 pub struct AppState {
     pub store: BackupStore,
+    pub workouts_store: BackupStore,
     pub bearer_token: String,
     pub cert_sha256: Option<String>,
 }
@@ -30,6 +31,11 @@ pub fn build_router(state: Arc<AppState>, max_upload_bytes: usize) -> Router {
         .route("/v1/health", get(health))
         .route("/v1/backups", get(list_backups).post(upload_backup))
         .route("/v1/backups/:id", get(download_backup))
+        .route(
+            "/v1/workouts/backups",
+            get(list_workout_backups).post(upload_workout_backup),
+        )
+        .route("/v1/workouts/backups/:id", get(download_workout_backup))
         .route("/v1/key-bundle", get(get_key_bundle).put(put_key_bundle))
         .layer(DefaultBodyLimit::max(max_upload_bytes))
         .with_state(state)
@@ -71,14 +77,19 @@ async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     }))
 }
 
-async fn list_backups(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = check_auth(&headers, &state.bearer_token) {
+async fn list_backups(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    list_from(&state.store, &headers, &state.bearer_token)
+}
+
+async fn list_workout_backups(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    list_from(&state.workouts_store, &headers, &state.bearer_token)
+}
+
+fn list_from(store: &BackupStore, headers: &HeaderMap, bearer: &str) -> Response {
+    if let Err(resp) = check_auth(headers, bearer) {
         return resp;
     }
-    match state.store.list_snapshots() {
+    match store.list_snapshots() {
         Ok(snapshots) => Json(json!({ "snapshots": snapshots })).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -90,6 +101,23 @@ async fn list_backups(
 
 async fn upload_backup(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    upload_to(state, false, headers, body).await
+}
+
+async fn upload_workout_backup(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    upload_to(state, true, headers, body).await
+}
+
+async fn upload_to(
+    state: Arc<AppState>,
+    is_workouts: bool,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -105,13 +133,21 @@ async fn upload_backup(
         schema_version: header_str(&headers, "x-schema-version"),
     };
 
-    let store = Arc::clone(&state);
-    let result = tokio::task::spawn_blocking(move || store.store.store_backup(&body, upload_headers))
-        .await;
+    let state_clone = Arc::clone(&state);
+    let result = tokio::task::spawn_blocking(move || {
+        let target = if is_workouts {
+            &state_clone.workouts_store
+        } else {
+            &state_clone.store
+        };
+        target.store_backup(&body, upload_headers)
+    })
+    .await;
 
     match result {
         Ok(Ok(meta)) => {
             tracing::info!(
+                vault = if is_workouts { "workouts" } else { "ring" },
                 id = %meta.id,
                 compressed_bytes = meta.compressed_bytes,
                 db_bytes = meta.db_bytes,
@@ -142,6 +178,23 @@ async fn download_backup(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
+    download_from(state, false, headers, id).await
+}
+
+async fn download_workout_backup(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    download_from(state, true, headers, id).await
+}
+
+async fn download_from(
+    state: Arc<AppState>,
+    is_workouts: bool,
+    headers: HeaderMap,
+    id: String,
+) -> Response {
     if let Err(resp) = check_auth(&headers, &state.bearer_token) {
         return resp;
     }
@@ -156,9 +209,17 @@ async fn download_backup(
         }
     }
 
-    let store = Arc::clone(&state);
+    let state_clone = Arc::clone(&state);
     let id_clone = id.clone();
-    let result = tokio::task::spawn_blocking(move || store.store.load_snapshot(&id_clone)).await;
+    let result = tokio::task::spawn_blocking(move || {
+        let target = if is_workouts {
+            &state_clone.workouts_store
+        } else {
+            &state_clone.store
+        };
+        target.load_snapshot(&id_clone)
+    })
+    .await;
 
     match result {
         Ok(Ok((meta, bytes))) => {

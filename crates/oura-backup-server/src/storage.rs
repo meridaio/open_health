@@ -58,25 +58,36 @@ pub struct UploadHeaders {
 /// Thread-safe, atomic snapshot vault on disk (designed to sit on a ZFS dataset).
 pub struct BackupStore {
     data_dir: PathBuf,
+    subdir: String,
     retain: usize,
     write_lock: Mutex<()>,
 }
 
 impl BackupStore {
     pub fn new(data_dir: PathBuf, retain: usize) -> Result<Self> {
-        let snaps = data_dir.join("snapshots");
+        Self::new_in_subdir(data_dir, "snapshots", retain)
+    }
+
+    pub fn new_in_subdir(
+        data_dir: PathBuf,
+        subdir: impl Into<String>,
+        retain: usize,
+    ) -> Result<Self> {
+        let subdir = subdir.into();
+        let snaps = data_dir.join(&subdir);
         let staging = snaps.join(".staging");
         fs::create_dir_all(&staging)
             .with_context(|| format!("creating {}", staging.display()))?;
         Ok(Self {
             data_dir,
+            subdir,
             retain: retain.max(1),
             write_lock: Mutex::new(()),
         })
     }
 
     pub fn snapshots_dir(&self) -> PathBuf {
-        self.data_dir.join("snapshots")
+        self.data_dir.join(&self.subdir)
     }
 
     fn staging_dir(&self) -> PathBuf {
