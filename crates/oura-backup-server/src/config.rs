@@ -16,7 +16,7 @@ pub struct InitResult {
     pub key_path: PathBuf,
     pub token_path: PathBuf,
     pub token: String,
-    pub cert_sha256: String,
+    pub cert_sha256: Option<String>,
     pub pairing_uri: String,
 }
 
@@ -36,7 +36,55 @@ pub fn token_path(data_dir: &Path) -> PathBuf {
     config_dir(data_dir).join("token")
 }
 
-/// Initialize TLS certificate, private key, and bearer token inside `data_dir/config/`.
+/// Initialize the vault using a user-supplied TLS certificate (e.g. issued by a local
+/// CA already trusted by your devices) and private key. Validates the cert/key pair
+/// without copying or modifying them, generates a bearer token, and produces a
+/// pin-free pairing URI by default so cert rotation works transparently.
+pub fn init_with_existing_cert(
+    data_dir: &Path,
+    host: &str,
+    port: u16,
+    existing_cert: &Path,
+    existing_key: &Path,
+    include_pin: bool,
+    force: bool,
+) -> Result<InitResult> {
+    let cfg = config_dir(data_dir);
+    let snaps = data_dir.join("snapshots");
+    fs::create_dir_all(&cfg).with_context(|| format!("creating {}", cfg.display()))?;
+    fs::create_dir_all(&snaps).with_context(|| format!("creating {}", snaps.display()))?;
+    set_dir_mode(&cfg, 0o700);
+    set_dir_mode(&snaps, 0o700);
+
+    // Validate the provided certificate chain and private key immediately.
+    let _ = load_tls_config(existing_cert, existing_key)
+        .context("validating provided TLS certificate and private key")?;
+    let cert_sha256 = if include_pin {
+        Some(load_cert_sha256(existing_cert)?)
+    } else {
+        None
+    };
+
+    let tok_file = token_path(data_dir);
+    let token = if tok_file.exists() && !force {
+        load_token(&tok_file)?
+    } else {
+        generate_and_write_token(&tok_file)?
+    };
+
+    let pairing_uri = build_pairing_uri(host, port, &token, cert_sha256.as_deref());
+
+    Ok(InitResult {
+        cert_path: existing_cert.to_path_buf(),
+        key_path: existing_key.to_path_buf(),
+        token_path: tok_file,
+        token,
+        cert_sha256,
+        pairing_uri,
+    })
+}
+
+/// Initialize a self-signed TLS certificate, private key, and bearer token inside `data_dir/config/`.
 /// Refuses to overwrite existing credentials unless `force` is true.
 pub fn init_server(
     data_dir: &Path,
@@ -109,33 +157,40 @@ pub fn init_server(
     set_file_mode(&cert_file, 0o644);
     set_file_mode(&key_file, 0o600);
 
-    let mut raw_token = [0u8; 32];
-    getrandom::getrandom(&mut raw_token).map_err(|e| anyhow!("CSPRNG failed: {e}"))?;
-    let token = hex::encode(raw_token);
-    fs::write(&tok_file, format!("{token}\n"))
-        .with_context(|| format!("writing {}", tok_file.display()))?;
-    set_file_mode(&tok_file, 0o600);
-
-    let pairing_uri = build_pairing_uri(host, port, &token, &cert_sha256);
+    let token = generate_and_write_token(&tok_file)?;
+    let pairing_uri = build_pairing_uri(host, port, &token, Some(&cert_sha256));
 
     Ok(InitResult {
         cert_path: cert_file,
         key_path: key_file,
         token_path: tok_file,
         token,
-        cert_sha256,
+        cert_sha256: Some(cert_sha256),
         pairing_uri,
     })
 }
 
-pub fn build_pairing_uri(host: &str, port: u16, token: &str, cert_sha256: &str) -> String {
+fn generate_and_write_token(tok_file: &Path) -> Result<String> {
+    let mut raw_token = [0u8; 32];
+    getrandom::getrandom(&mut raw_token).map_err(|e| anyhow!("CSPRNG failed: {e}"))?;
+    let token = hex::encode(raw_token);
+    fs::write(tok_file, format!("{token}\n"))
+        .with_context(|| format!("writing {}", tok_file.display()))?;
+    set_file_mode(tok_file, 0o600);
+    Ok(token)
+}
+
+pub fn build_pairing_uri(host: &str, port: u16, token: &str, cert_sha256: Option<&str>) -> String {
     let base_url = if host.contains(':') && !host.starts_with('[') {
         format!("https://[{host}]:{port}")
     } else {
         format!("https://{host}:{port}")
     };
     let encoded_url = percent_encode(&base_url);
-    format!("ourabackup://v1?url={encoded_url}&token={token}&pin={cert_sha256}")
+    match cert_sha256.filter(|s| !s.is_empty()) {
+        Some(pin) => format!("ourabackup://v1?url={encoded_url}&token={token}&pin={pin}"),
+        None => format!("ourabackup://v1?url={encoded_url}&token={token}"),
+    }
 }
 
 fn percent_encode(input: &str) -> String {

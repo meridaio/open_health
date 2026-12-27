@@ -115,5 +115,12 @@ final class PersonalFeaturesTests: XCTestCase {
         XCTAssertEqual(cfg?.token, token)
         XCTAssertEqual(cfg?.tlsPinSHA256, pin)
         XCTAssertEqual(cfg?.isConfigured, true)
+
+        // Local-CA trusted server omits `pin` so iOS uses standard OS trust store.
+        let caUri = "ourabackup://v1?url=https%3A%2F%2Foura-backup.home.arpa%3A8443&token=\(token)"
+        let caCfg = BackupServerConfig.parse(pairingURI: caUri)
+        XCTAssertNotNil(caCfg)
+        XCTAssertEqual(caCfg?.tlsPinSHA256, "")
+        XCTAssertEqual(caCfg?.isConfigured, true)
     }
 }

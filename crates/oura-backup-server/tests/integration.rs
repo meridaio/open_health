@@ -115,7 +115,8 @@ async fn init_tls_and_full_backup_restore_lifecycle() {
         false,
     )
     .unwrap();
-    assert_eq!(init.cert_sha256.len(), 64);
+    let cert_pin = init.cert_sha256.clone().expect("self-signed init includes TLS pin");
+    assert_eq!(cert_pin.len(), 64);
     assert_eq!(init.token.len(), 64);
     assert!(init.pairing_uri.starts_with("ourabackup://v1?url=https%3A%2F%2Foura-backup.home.arpa%3A8443"));
 
@@ -127,7 +128,7 @@ async fn init_tls_and_full_backup_restore_lifecycle() {
     let state = Arc::new(AppState {
         store,
         bearer_token: init.token.clone(),
-        cert_sha256: Some(init.cert_sha256.clone()),
+        cert_sha256: Some(cert_pin.clone()),
     });
     let app = build_router(state, 64 * 1024 * 1024);
 
@@ -141,7 +142,7 @@ async fn init_tls_and_full_backup_restore_lifecycle() {
     let body = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
     let health_json: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(health_json["status"], "ok");
-    assert_eq!(health_json["tls_pin"], init.cert_sha256);
+    assert_eq!(health_json["tls_pin"], cert_pin);
 
     // 2. Unauthorized list is rejected.
     let res = app
@@ -295,6 +296,68 @@ async fn init_tls_and_full_backup_restore_lifecycle() {
     assert_eq!(res.status(), StatusCode::OK);
     let fetched = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
     assert_eq!(std::str::from_utf8(&fetched).unwrap(), bundle);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn init_with_external_local_ca_cert_chain() {
+    let root = tmp_dir("local_ca");
+
+    // Simulate a user's local CA issuing a leaf certificate + fullchain PEM.
+    let mut ca_params = rcgen::CertificateParams::new(vec![]).unwrap();
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+
+    let leaf_params = rcgen::CertificateParams::new(vec!["oura.home.arpa".to_string()]).unwrap();
+    let leaf_key = rcgen::KeyPair::generate().unwrap();
+    let leaf_cert = leaf_params.signed_by(&leaf_key, &ca_cert, &ca_key).unwrap();
+
+    let ext_dir = root.join("external-ssl");
+    std::fs::create_dir_all(&ext_dir).unwrap();
+    let fullchain_path = ext_dir.join("fullchain.pem");
+    let key_path = ext_dir.join("privkey.pem");
+    std::fs::write(&fullchain_path, format!("{}{}", leaf_cert.pem(), ca_cert.pem())).unwrap();
+    std::fs::write(&key_path, leaf_key.serialize_pem()).unwrap();
+
+    let vault = root.join("vault");
+    let init = config::init_with_existing_cert(
+        &vault,
+        "oura.home.arpa",
+        8443,
+        &fullchain_path,
+        &key_path,
+        false,
+        false,
+    )
+    .unwrap();
+
+    // Must not generate self-signed cert/key inside vault/config, and pairing URI must omit pin.
+    assert!(!config::cert_path(&vault).exists());
+    assert!(!config::key_path(&vault).exists());
+    assert!(config::token_path(&vault).exists());
+    assert!(init.cert_sha256.is_none());
+    assert!(!init.pairing_uri.contains("&pin="));
+    assert!(init.pairing_uri.starts_with("ourabackup://v1?url=https%3A%2F%2Foura.home.arpa%3A8443&token="));
+
+    // Confirm rustls loads the fullchain + key cleanly.
+    let _tls = config::load_tls_config(&fullchain_path, &key_path).unwrap();
+
+    // Re-running with include_pin=true preserves existing token and computes leaf pin.
+    let init_pinned = config::init_with_existing_cert(
+        &vault,
+        "oura.home.arpa",
+        8443,
+        &fullchain_path,
+        &key_path,
+        true,
+        false,
+    )
+    .unwrap();
+    assert_eq!(init_pinned.token, init.token);
+    assert_eq!(init_pinned.cert_sha256.as_ref().unwrap().len(), 64);
+    assert!(init_pinned.pairing_uri.contains("&pin="));
 
     let _ = std::fs::remove_dir_all(&root);
 }

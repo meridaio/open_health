@@ -207,7 +207,7 @@ struct BackupSettingsView: View {
                             .padding(.top, 14)
                     }
                 }
-                field("Pinned TLS cert SHA-256", text: $tlsPin, placeholder: "64-char hex fingerprint")
+                field("Pinned TLS cert SHA-256 (optional)", text: $tlsPin, placeholder: "Leave blank to trust device CA")
 
                 Toggle(isOn: $autoWifi) {
                     Text("Auto-backup on home Wi-Fi after sync or workout")

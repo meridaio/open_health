@@ -28,8 +28,27 @@ install -m 0755 target/release/oura-backup-server /usr/local/bin/oura-backup-ser
 ```sh
 pw useradd ourabackup -d /var/db/oura-backup -s /usr/sbin/nologin -c "Open Oura Backup"
 install -d -o ourabackup -g ourabackup -m 0700 /var/db/oura-backup
+```
 
-# Replace host/IP with your FreeBSD server's LAN hostname or static IP:
+### Option A: Use your own local CA certificate (recommended if trusted by your devices)
+
+Pass your PEM certificate (or fullchain) and private key (make sure `ourabackup` can read both):
+
+```sh
+su -m ourabackup -c \
+  "/usr/local/bin/oura-backup-server init \
+    --data-dir /var/db/oura-backup \
+    --host oura-backup.home.arpa \
+    --port 8443 \
+    --tls-cert /usr/local/etc/ssl/oura-backup.fullchain.pem \
+    --tls-key /usr/local/etc/ssl/oura-backup.key.pem"
+```
+
+This omits the leaf `pin` from the pairing URI so iOS validates against your installed local CA via standard OS trust — renewing your leaf cert later won't break the phone.
+
+### Option B: Let `oura-backup-server` generate a self-signed certificate
+
+```sh
 su -m ourabackup -c \
   "/usr/local/bin/oura-backup-server init \
     --data-dir /var/db/oura-backup \
@@ -38,7 +57,7 @@ su -m ourabackup -c \
     --san 192.168.1.50"
 ```
 
-Save the printed `ourabackup://v1?...` pairing URI (or re-print it anytime with `oura-backup-server print-pairing`). You will paste it once into the iOS app under **Your ring → Home server backup**.
+Save the printed `ourabackup://v1?...` pairing URI (or re-print it anytime with `oura-backup-server print-pairing [--no-pin]`). Paste it once into the iOS app under **Your ring → Home server backup**.
 
 ## 4. Install and Enable the `rc.d` Service
 
@@ -48,6 +67,10 @@ sysrc oura_backup_enable="YES"
 sysrc oura_backup_bind="0.0.0.0:8443"
 sysrc oura_backup_data_dir="/var/db/oura-backup"
 sysrc oura_backup_retain="90"
+
+# If using your own local-CA cert (Option A):
+sysrc oura_backup_tls_cert="/usr/local/etc/ssl/oura-backup.fullchain.pem"
+sysrc oura_backup_tls_key="/usr/local/etc/ssl/oura-backup.key.pem"
 
 service oura_backup start
 service oura_backup status

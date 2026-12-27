@@ -11,6 +11,9 @@
 # oura_backup_data_dir="/var/db/oura-backup"
 # oura_backup_bind="0.0.0.0:8443"
 # oura_backup_retain="90"
+# Optional: bring your own local-CA signed PEM cert chain + private key
+# oura_backup_tls_cert="/usr/local/etc/ssl/oura-backup.fullchain.pem"
+# oura_backup_tls_key="/usr/local/etc/ssl/oura-backup.key.pem"
 
 . /etc/rc.subr
 
@@ -25,17 +28,25 @@ load_rc_config $name
 : ${oura_backup_data_dir:="/var/db/oura-backup"}
 : ${oura_backup_bind:="0.0.0.0:8443"}
 : ${oura_backup_retain:="90"}
+: ${oura_backup_tls_cert:=""}
+: ${oura_backup_tls_key:=""}
 : ${oura_backup_bin:="/usr/local/bin/oura-backup-server"}
 : ${oura_backup_log:="/var/log/oura_backup.log"}
 
 pidfile="/var/run/${name}.pid"
 procname="${oura_backup_bin}"
 command="/usr/sbin/daemon"
+
+_tls_args=""
+if [ -n "${oura_backup_tls_cert}" ] && [ -n "${oura_backup_tls_key}" ]; then
+    _tls_args="--tls-cert ${oura_backup_tls_cert} --tls-key ${oura_backup_tls_key}"
+fi
+
 command_args="-f -P ${pidfile} -o ${oura_backup_log} -u ${oura_backup_user} \
   ${oura_backup_bin} serve \
   --data-dir ${oura_backup_data_dir} \
   --bind ${oura_backup_bind} \
-  --retain ${oura_backup_retain}"
+  --retain ${oura_backup_retain} ${_tls_args}"
 
 start_precmd="oura_backup_prestart"
 

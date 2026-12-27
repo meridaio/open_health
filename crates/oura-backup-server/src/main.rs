@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
@@ -24,7 +24,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Generate a self-signed TLS certificate, bearer token, and iOS pairing URI.
+    /// Initialize a vault: generate bearer token and either use your own CA-signed
+    /// TLS certificate (`--tls-cert` + `--tls-key`) or generate a self-signed cert.
     Init {
         /// Vault directory (e.g. /var/db/oura-backup on a ZFS dataset).
         #[arg(long, env = "OURA_BACKUP_DATA_DIR", default_value = "./oura-backup-data")]
@@ -35,10 +36,21 @@ enum Command {
         /// HTTPS port the server will listen on.
         #[arg(long, default_value_t = 8443)]
         port: u16,
-        /// Additional DNS names or IPs to include in the certificate SANs (repeatable).
+        /// Path to an existing PEM certificate (or fullchain) signed by your own local CA.
+        /// When provided (with --tls-key), no self-signed cert is generated and the pairing
+        /// URI omits `pin` by default so iOS trusts your installed CA across cert renewals.
+        #[arg(long, env = "OURA_BACKUP_TLS_CERT")]
+        tls_cert: Option<PathBuf>,
+        /// Path to the PEM private key matching --tls-cert.
+        #[arg(long, env = "OURA_BACKUP_TLS_KEY")]
+        tls_key: Option<PathBuf>,
+        /// Include a leaf certificate SHA-256 pin in the pairing URI even when using --tls-cert.
+        #[arg(long)]
+        pin_cert: bool,
+        /// Additional DNS names or IPs for self-signed cert SANs (ignored with --tls-cert).
         #[arg(long = "san")]
         sans: Vec<String>,
-        /// Overwrite existing certificate and bearer token.
+        /// Overwrite existing self-signed certificate and/or regenerate bearer token.
         #[arg(long)]
         force: bool,
     },
@@ -51,6 +63,15 @@ enum Command {
         /// Address and port to bind (e.g. 0.0.0.0:8443 or 192.168.1.50:8443).
         #[arg(long, env = "OURA_BACKUP_BIND", default_value = "0.0.0.0:8443")]
         bind: SocketAddr,
+        /// Custom PEM certificate (or fullchain) path. Defaults to `<data-dir>/config/cert.pem`.
+        #[arg(long, env = "OURA_BACKUP_TLS_CERT")]
+        tls_cert: Option<PathBuf>,
+        /// Custom PEM private key path. Defaults to `<data-dir>/config/key.pem`.
+        #[arg(long, env = "OURA_BACKUP_TLS_KEY")]
+        tls_key: Option<PathBuf>,
+        /// Custom bearer token file path. Defaults to `<data-dir>/config/token`.
+        #[arg(long, env = "OURA_BACKUP_TOKEN_FILE")]
+        token_file: Option<PathBuf>,
         /// Number of recent compressed snapshots to retain on disk (ZFS snapshots keep older history).
         #[arg(long, env = "OURA_BACKUP_RETAIN", default_value_t = 90)]
         retain: usize,
@@ -62,7 +83,7 @@ enum Command {
         plain_http: bool,
     },
 
-    /// Print the iOS pairing URI and pinned certificate SHA-256 for an existing vault.
+    /// Print the iOS pairing URI for an existing vault.
     PrintPairing {
         #[arg(long, env = "OURA_BACKUP_DATA_DIR", default_value = "./oura-backup-data")]
         data_dir: PathBuf,
@@ -70,6 +91,12 @@ enum Command {
         host: String,
         #[arg(long, default_value_t = 8443)]
         port: u16,
+        /// Custom PEM certificate path (used only if `--pin-cert` is passed).
+        #[arg(long, env = "OURA_BACKUP_TLS_CERT")]
+        tls_cert: Option<PathBuf>,
+        /// Omit the TLS certificate pin (recommended when using a device-trusted local CA).
+        #[arg(long)]
+        no_pin: bool,
     },
 
     /// Decompress and verify a stored `.sqlite.gz` snapshot.
@@ -93,15 +120,31 @@ async fn main() -> Result<()> {
             data_dir,
             host,
             port,
+            tls_cert,
+            tls_key,
+            pin_cert,
             sans,
             force,
         } => {
-            let res = config::init_server(&data_dir, &host, port, &sans, force)?;
+            let res = match (tls_cert, tls_key) {
+                (Some(cert), Some(key)) => config::init_with_existing_cert(
+                    &data_dir, &host, port, &cert, &key, pin_cert, force,
+                )?,
+                (None, None) => config::init_server(&data_dir, &host, port, &sans, force)?,
+                _ => {
+                    return Err(anyhow!(
+                        "both --tls-cert and --tls-key must be provided together"
+                    ));
+                }
+            };
             println!("Initialized Open Oura backup vault in {}", data_dir.display());
             println!("  TLS cert : {}", res.cert_path.display());
             println!("  TLS key  : {}", res.key_path.display());
             println!("  Token    : {}", res.token_path.display());
-            println!("  TLS pin  : {}", res.cert_sha256);
+            match &res.cert_sha256 {
+                Some(pin) => println!("  TLS pin  : {pin}"),
+                None => println!("  TLS pin  : (none — using device-trusted local CA)"),
+            }
             println!();
             println!("Paste this pairing URI into Open Oura -> Your ring -> Home server backup:");
             println!("  {}", res.pairing_uri);
@@ -111,11 +154,21 @@ async fn main() -> Result<()> {
             data_dir,
             host,
             port,
+            tls_cert,
+            no_pin,
         } => {
             let token = config::load_token(&config::token_path(&data_dir))?;
-            let pin = config::load_cert_sha256(&config::cert_path(&data_dir))?;
-            let uri = config::build_pairing_uri(&host, port, &token, &pin);
-            println!("TLS pin : {pin}");
+            let cert_file = tls_cert.unwrap_or_else(|| config::cert_path(&data_dir));
+            let pin = if no_pin || !cert_file.exists() {
+                None
+            } else {
+                Some(config::load_cert_sha256(&cert_file)?)
+            };
+            let uri = config::build_pairing_uri(&host, port, &token, pin.as_deref());
+            match &pin {
+                Some(p) => println!("TLS pin : {p}"),
+                None => println!("TLS pin : (none — using device-trusted local CA)"),
+            }
             println!("URI     : {uri}");
         }
 
@@ -127,14 +180,23 @@ async fn main() -> Result<()> {
         Command::Serve {
             data_dir,
             bind,
+            tls_cert,
+            tls_key,
+            token_file,
             retain,
             max_upload_mb,
             plain_http,
         } => {
+            if tls_cert.is_some() != tls_key.is_some() {
+                return Err(anyhow!(
+                    "both --tls-cert and --tls-key must be provided together"
+                ));
+            }
             let store = BackupStore::new(data_dir.clone(), retain)?;
-            let token = config::load_token(&config::token_path(&data_dir))?;
-            let cert_file = config::cert_path(&data_dir);
-            let key_file = config::key_path(&data_dir);
+            let tok_path = token_file.unwrap_or_else(|| config::token_path(&data_dir));
+            let token = config::load_token(&tok_path)?;
+            let cert_file = tls_cert.unwrap_or_else(|| config::cert_path(&data_dir));
+            let key_file = tls_key.unwrap_or_else(|| config::key_path(&data_dir));
             let cert_sha256 = if plain_http {
                 None
             } else {
@@ -159,6 +221,7 @@ async fn main() -> Result<()> {
                 tracing::info!(
                     %bind,
                     data_dir = %data_dir.display(),
+                    tls_cert = %cert_file.display(),
                     tls_pin = cert_sha256.as_deref().unwrap_or(""),
                     "listening (HTTPS)"
                 );
