@@ -713,6 +713,7 @@ struct Readout: View {
 // ── the polysomnograph: hypnogram + aligned signal lanes + a touch scrubber ──
 struct Polysomnograph: View {
     let night: NightRow
+    @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
     @State private var cursorF: Double? = nil
     private let gutterW: CGFloat = 76
     private let hypH: CGFloat = 84
@@ -762,7 +763,9 @@ struct Polysomnograph: View {
         sig("Heart rate", "bpm", s?.hr, Obs.chart, rawTimed: st?.hr)
         sig("HRV", "ms", s?.hrv, Obs.chart, rawTimed: st?.hrv)
         sig("Blood O₂", "%", s?.spo2, Obs.chart, rawTimed: st?.spo2)
-        sig("Skin temp", "°C", s?.temp, Obs.chart, 1, span: s?.temp_span, rawTimed: st?.temp)
+        let toUnit = units.temperature
+        sig("Skin temp", units.temperatureUnit, s?.temp.map(toUnit), Obs.chart, 1, span: s?.temp_span,
+            rawTimed: st?.temp.map { $0.count >= 2 ? [$0[0], toUnit($0[1])] : $0 })
         // Prefer timestamped motion (`series_t.motion`), falling back to `series.motion_time`.
         // Legacy exports lost motion timestamps; do not invent their positions.
         if let timedMotion = Sleep.timedSamples(st?.motion, startUnix: night.start_unix, endUnix: night.end_unix),
@@ -1149,7 +1152,8 @@ struct IllnessCard: View {
         "AverageHrv": "Heart rate variability", "TemperatureDeviation": "Temperature change",
     ]
     private static let units = [
-        "AverageBreath": "br/min", "LowestHeartRate": "bpm", "AverageHrv": "ms", "TemperatureDeviation": "°C",
+        // TemperatureDeviation's unit follows the unit system (see BiomarkerRow).
+        "AverageBreath": "br/min", "LowestHeartRate": "bpm", "AverageHrv": "ms",
     ]
     private static let order = ["AverageBreath", "LowestHeartRate", "AverageHrv", "TemperatureDeviation"]
     private var tint: Color {
@@ -1249,9 +1253,20 @@ struct IllnessCard: View {
 
 private struct BiomarkerRow: View {
     let name: String
-    let unit: String
     let biomarker: IllnessBiomarker
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
+    private let baseUnit: String
+
+    init(name: String, unit: String, biomarker: IllnessBiomarker) {
+        self.name = name
+        self.baseUnit = unit
+        self.biomarker = biomarker
+    }
+
+    /// Temperature deviation is a °C *difference*, so it scales without the +32.
+    private var isTemperature: Bool { biomarker.type == "TemperatureDeviation" }
+    private var unit: String { isTemperature ? units.temperatureUnit : baseUnit }
 
     private var change: String {
         switch biomarker.reason {
@@ -1262,8 +1277,8 @@ private struct BiomarkerRow: View {
     }
     private func formatted(_ value: Double) -> String {
         guard value.isFinite else { return "–" }
-        return unit == "°C"
-            ? value.formatted(.number.precision(.fractionLength(1)))
+        return isTemperature
+            ? units.temperatureDelta(value).formatted(.number.precision(.fractionLength(1)))
             : value.formatted(.number.precision(.fractionLength(0...1)))
     }
     var body: some View {
@@ -1832,6 +1847,7 @@ struct SleepReport: View {
 struct ActivityReport: View {
     let s: Summary
     let day: String
+    @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
     var body: some View {
         let st = s.activity_daily[day]
         let prof = s.activity_profile[day] ?? []
@@ -1841,7 +1857,7 @@ struct ActivityReport: View {
             Readout(value: steps.value, caption: steps.unit)
             Readout(value: st.map { "\(Int($0.active_kcal ?? 0))" } ?? "–", caption: "active kcal")
             Readout(value: st.map { "\(Int($0.total_kcal ?? 0))" } ?? "–", caption: "total kcal")
-            if let d = st?.distance_m { Readout(value: String(format: "%.1f", d / 1000), caption: "distance · km") }
+            if let d = st?.distance_m { Readout(value: String(format: "%.1f", units.distance(d)), caption: "distance · \(units.distanceUnit)") }
         }
 
         Rule("movement across the day")

@@ -56,13 +56,18 @@ final class PersonalFeaturesTests: XCTestCase {
 
         let onlyRuns = store.list(sport: .run)
         XCTAssertEqual(onlyRuns.count, 1)
-        XCTAssertEqual(onlyRuns.first?.formattedDistance(metric: true), "5.00 km")
-        XCTAssertEqual(onlyRuns.first?.formattedPace(metric: true), "5:00 /km")
+        XCTAssertEqual(onlyRuns.first?.formattedDistance(units: .metric), "5.00 km")
+        XCTAssertEqual(onlyRuns.first?.formattedPace(units: .metric), "5:00 /km")
+        XCTAssertEqual(onlyRuns.first?.formattedDistance(units: .imperial), "3.11 mi")
+        XCTAssertEqual(onlyRuns.first?.formattedPace(units: .imperial), "8:02 /mi")
 
         let onlySwims = store.list(sport: .swim)
         XCTAssertEqual(onlySwims.count, 1)
-        XCTAssertEqual(onlySwims.first?.formattedDistance(), "1500 m")
-        XCTAssertEqual(onlySwims.first?.formattedPace(), "2:00 /100m")
+        XCTAssertEqual(onlySwims.first?.formattedDistance(units: .metric), "1500 m")
+        XCTAssertEqual(onlySwims.first?.formattedPace(units: .metric), "2:00 /100m")
+        // A 25 m pool stays in meters even when the app is set to imperial.
+        XCTAssertEqual(onlySwims.first?.formattedDistance(units: .imperial), "1500 m")
+        XCTAssertEqual(onlySwims.first?.formattedPace(units: .imperial), "2:00 /100m")
 
         let loadedPts = store.routePoints(workoutId: "run-1")
         XCTAssertEqual(loadedPts.count, 2)

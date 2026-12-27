@@ -98,6 +98,9 @@ struct ProfileSettingsView: View {
     @State private var importing = false
     @State private var message: String?
     @ObservedObject private var health = HealthExport.shared
+    @AppStorage(UnitSystem.storageKey) private var savedUnits: UnitSystem = .deviceDefault
+    /// Edited locally and committed on Save, like the rest of the sheet.
+    @State private var units: UnitSystem = .current
     let onSaved: () -> Void
 
     init(profile: Profile?, onSaved: @escaping () -> Void) {
@@ -105,23 +108,89 @@ struct ProfileSettingsView: View {
         self.onSaved = onSaved
     }
 
+    // Height/weight stay stored in cm/kg; the bindings below present them in the
+    // chosen system.
+
+    /// Total height in inches, rounded to the 0.1 in the field shows, so the ft/in
+    /// split never displays "5 ft 12 in".
+    private var totalInches: Double { (profile.heightCm / UnitSystem.cmPerInch * 10).rounded() / 10 }
+    private var heightFeet: Binding<Double> {
+        Binding(
+            get: { (totalInches / 12).rounded(.down) },
+            set: { ft in
+                let rest = totalInches - (totalInches / 12).rounded(.down) * 12
+                profile.heightCm = (max(0, ft) * 12 + rest) * UnitSystem.cmPerInch
+            })
+    }
+    private var heightInches: Binding<Double> {
+        Binding(
+            get: { totalInches - (totalInches / 12).rounded(.down) * 12 },
+            set: { inch in
+                let feet = (totalInches / 12).rounded(.down)
+                profile.heightCm = (feet * 12 + max(0, inch)) * UnitSystem.cmPerInch
+            })
+    }
+    private var weightPounds: Binding<Double> {
+        Binding(
+            get: { profile.weightKg / UnitSystem.kgPerPound },
+            set: { profile.weightKg = $0 * UnitSystem.kgPerPound })
+    }
+
+    /// A labeled numeric row, so the unit is visible now that it can change.
+    private func unitField(_ title: String, _ value: Binding<Double>, unit: String? = nil) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+            Spacer()
+            TextField(title, value: value, format: .number.precision(.fractionLength(0...1)))
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                .frame(maxWidth: 90)
+            if let unit { Text(unit).foregroundStyle(Obs.ink2) }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Picker("Units", selection: $units) {
+                        ForEach(UnitSystem.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("Units")
+                } footer: {
+                    Text("Used for distance, pace, elevation, temperature, height and weight throughout the app.")
+                }
+
                 Section {
                     Picker("Biological sex", selection: $profile.sex) {
                         Text("Female").tag("F")
                         Text("Male").tag("M")
                         Text("Other").tag("O")
                     }
-                    TextField("Age", value: $profile.age, format: .number.precision(.fractionLength(0...1)))
-                        .keyboardType(.decimalPad)
-                    TextField("Height (cm)", value: $profile.heightCm, format: .number.precision(.fractionLength(0...1)))
-                        .keyboardType(.decimalPad)
-                    TextField("Weight (kg)", value: $profile.weightKg, format: .number.precision(.fractionLength(0...1)))
-                        .keyboardType(.decimalPad)
-                    TextField("Ring size", value: $profile.ringSize, format: .number.precision(.fractionLength(0...1)))
-                        .keyboardType(.decimalPad)
+                    unitField("Age", $profile.age)
+                    if units.isMetric {
+                        unitField("Height", $profile.heightCm, unit: "cm")
+                        unitField("Weight", $profile.weightKg, unit: "kg")
+                    } else {
+                        HStack(spacing: 6) {
+                            Text("Height")
+                            Spacer()
+                            TextField("ft", value: heightFeet, format: .number.precision(.fractionLength(0)))
+                                .keyboardType(.numberPad)
+                                .multilineTextAlignment(.trailing)
+                                .frame(maxWidth: 44)
+                            Text("ft").foregroundStyle(Obs.ink2)
+                            TextField("in", value: heightInches, format: .number.precision(.fractionLength(0...1)))
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                                .frame(maxWidth: 52)
+                            Text("in").foregroundStyle(Obs.ink2)
+                        }
+                        unitField("Weight", weightPounds, unit: "lb")
+                    }
+                    unitField("Ring size", $profile.ringSize)
                 } header: {
                     Text("Your data")
                 } footer: {
@@ -184,6 +253,7 @@ struct ProfileSettingsView: View {
                     Button("Save") {
                         do {
                             try ProfileStore.save(profile)
+                            savedUnits = units
                             onSaved()
                             dismiss()
                         } catch { message = "Could not save: \(error.localizedDescription)" }

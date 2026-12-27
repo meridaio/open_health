@@ -264,9 +264,10 @@ struct VitalTrendView: View {
     let s: Summary
     let kind: VitalKind
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
     @State private var period: VitalPeriod = .d30
 
-    private var all: [DatedVital] { kind.series(in: s) }
+    private var all: [DatedVital] { kind.series(in: s, units: units) }
 
     /// Inclusive window ending on the latest sample, not wall-clock today — so a
     /// ring that last synced weeks ago still has a 7d/30d chart to look at.
@@ -307,7 +308,7 @@ struct VitalTrendView: View {
                         if let last = points.last {
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
                                 Text(format(last.value)).font(Obs.mono(34, .medium)).foregroundStyle(Obs.ink)
-                                Text(kind.unit).font(Obs.mono(14)).foregroundStyle(Obs.ink2)
+                                Text(kind.unit(units)).font(Obs.mono(14)).foregroundStyle(Obs.ink2)
                             }
                             HStack(spacing: 8) {
                                 Text(last.date).font(Obs.mono(12)).foregroundStyle(Obs.muted)
@@ -324,9 +325,9 @@ struct VitalTrendView: View {
                             let values = points.map(\.value)
                             let avg = values.reduce(0, +) / Double(values.count)
                             VStack(spacing: 10) {
-                                ObsStat(label: "average", value: "\(format(avg)) \(kind.unit)")
-                                if let lo = values.min() { ObsStat(label: "low", value: "\(format(lo)) \(kind.unit)") }
-                                if let hi = values.max() { ObsStat(label: "high", value: "\(format(hi)) \(kind.unit)") }
+                                ObsStat(label: "average", value: "\(format(avg)) \(kind.unit(units))")
+                                if let lo = values.min() { ObsStat(label: "low", value: "\(format(lo)) \(kind.unit(units))") }
+                                if let hi = values.max() { ObsStat(label: "high", value: "\(format(hi)) \(kind.unit(units))") }
                                 ObsStat(label: "nights", value: "\(points.count)")
                             }
                             .obsCard()

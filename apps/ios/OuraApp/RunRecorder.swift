@@ -23,7 +23,7 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published private(set) var elevationGainMeters: Double = 0
     @Published private(set) var currentPaceSecPerKm: Double?
     @Published private(set) var points: [RoutePoint] = []
-    @Published private(set) var kmSplits: [Split] = []
+    @Published private(set) var splits: [Split] = []
     @Published private(set) var authorizationStatus: CLAuthorizationStatus
     @Published private(set) var locationError: String?
 
@@ -37,6 +37,8 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var lastElevationReference: Double?
     private var lastSplitElapsed: Double = 0
     private var nextSplitMeters: Double = 1000.0
+    /// Split length: 1 km or 1 mi, per the app's unit system. Read at `start()`.
+    var splitMeters: Double = 1000.0
     private var recentWindow: [(ts: Double, cumDist: Double)] = []
 
     override init() {
@@ -73,11 +75,11 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         elevationGainMeters = 0
         currentPaceSecPerKm = nil
         points = []
-        kmSplits = []
+        splits = []
         lastAcceptedLocation = nil
         lastElevationReference = nil
         lastSplitElapsed = 0
-        nextSplitMeters = 1000.0
+        nextSplitMeters = splitMeters
         recentWindow = []
         state = .running
 
@@ -128,7 +130,7 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         elevationGainMeters = 0
         currentPaceSecPerKm = nil
         points = []
-        kmSplits = []
+        splits = []
         lastAcceptedLocation = nil
         lastElevationReference = nil
         recentWindow = []
@@ -239,9 +241,9 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
             while distanceMeters >= nextSplitMeters {
                 let currentElapsed = accumulatedActiveSeconds + (activeSegmentStart.map { now.timeIntervalSince($0) } ?? 0)
                 let splitSec = max(1, currentElapsed - lastSplitElapsed)
-                kmSplits.append(Split(index: kmSplits.count + 1, durationSeconds: splitSec))
+                splits.append(Split(index: splits.count + 1, durationSeconds: splitSec))
                 lastSplitElapsed = currentElapsed
-                nextSplitMeters += 1000.0
+                nextSplitMeters += splitMeters
             }
         }
 

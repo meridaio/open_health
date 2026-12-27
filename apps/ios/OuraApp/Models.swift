@@ -427,11 +427,11 @@ enum VitalKind: String, Identifiable, CaseIterable {
         case .oxygen: return "blood o₂"
         }
     }
-    var unit: String {
+    func unit(_ units: UnitSystem) -> String {
         switch self {
         case .hrv: return "ms"
         case .heartRate: return "bpm"
-        case .temp: return "°c"
+        case .temp: return units.temperatureUnit.lowercased()
         case .oxygen: return "%"
         }
     }
@@ -446,11 +446,12 @@ enum VitalKind: String, Identifiable, CaseIterable {
     var decimals: Int {
         switch self { case .temp: return 1; default: return 0 }
     }
-    func series(in s: Summary) -> [DatedVital] {
+    func series(in s: Summary, units: UnitSystem) -> [DatedVital] {
         switch self {
         case .hrv: return s.nightlySeries(\.hrv_ms)
         case .heartRate: return s.nightlySeries(\.rhr)
-        case .temp: return s.nightlySeries(\.skin_temp)
+        case .temp:
+            return s.nightlySeries(\.skin_temp).map { DatedVital(date: $0.date, value: units.temperature($0.value)) }
         case .oxygen: return s.nightlySeries(\.spo2_mean)
         }
     }

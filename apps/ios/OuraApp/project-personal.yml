@@ -56,6 +56,7 @@ targets:
       - path: ResearchExport.swift
       - path: HeartRate.swift
       - path: Theme.swift
+      - path: Units.swift
       - path: BLETransport.swift
       - path: RingSync.swift
       - path: ProfileSettings.swift

@@ -146,6 +146,15 @@ which is why Oura's own app has no per-night HRV trend either.
   export of workouts (add/remove as detections change), sleep stages, heart rate, HRV,
   resting HR, steps, calories, and distance.
 
+### iOS-only, not yet on web or Android
+
+- **Metric / imperial units setting**: the iOS profile sheet has a global Units picker
+  (`Units.swift`, stored under the `unitSystem` user default, defaulting to the device
+  region). It converts distance, pace, run splits, elevation, open-water swims, skin
+  temperature (and the illness temperature deviation, as a scaled difference), height and
+  weight for display only; everything stays stored in SI. The web dashboard and Android
+  still show metric only. (Personal runs/swims themselves are iOS-only.)
+
 ### Android-specific divergences (deliberate, not bugs)
 
 - **Typography**: iOS uses New York (system serif) and SF Mono. Neither exists on Android, so

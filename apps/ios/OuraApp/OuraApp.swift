@@ -828,6 +828,7 @@ struct RootView: View {
     @State private var selectedWorkout: PersonalWorkout?
     @State private var personalWorkouts: [PersonalWorkout] = []
     @State private var vital: VitalKind?
+    @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
     @State private var loadGeneration = 0
     @State private var isRefreshingSummary = false
     @State private var automaticSyncRequested = false
@@ -1077,7 +1078,7 @@ struct RootView: View {
     @ViewBuilder private func content(_ s: Summary) -> some View {
         let latestTemp = s.nights.first { $0.skin_temp != nil }
         let latestOxygen = s.nights.first { $0.spo2_mean != nil }
-        let recentTemperatures = Array(s.nights.compactMap(\.skin_temp).prefix(14).reversed())
+        let recentTemperatures = Array(s.nights.compactMap(\.skin_temp).prefix(14).reversed()).map(units.temperature)
         let recentOxygen = Array(s.nights.compactMap(\.spo2_mean).prefix(14).reversed())
         let latestHR = s.vitals.hr
         ScrollView {
@@ -1162,8 +1163,8 @@ struct RootView: View {
                         }
                         HStack(alignment: .top, spacing: 24) {
                             VitalCell(tag: "skin temp",
-                                      value: latestTemp?.skin_temp.map { String(format: "%.1f", $0) } ?? "–",
-                                      unit: "°c",
+                                      value: latestTemp?.skin_temp.map { String(format: "%.1f", units.temperature($0)) } ?? "–",
+                                      unit: VitalKind.temp.unit(units),
                                       series: recentTemperatures,
                                       detail: latestTemp.map { latestLabel(date: s.wakeYmd($0)) },
                                       action: { vital = .temp })
