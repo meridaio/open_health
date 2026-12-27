@@ -341,8 +341,7 @@ struct RunRecorderView: View {
                     switch recorder.state {
                     case .idle:
                         Button {
-                            recorder.splitMeters = units.metersPerDistanceUnit
-                            recorder.start()
+                            recorder.start(splitMeters: units.metersPerDistanceUnit)
                         } label: {
                             Label("Start run", systemImage: "play.fill")
                                 .font(Obs.mono(16, .semibold))

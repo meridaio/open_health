@@ -240,4 +240,34 @@ final class PersonalFeaturesTests: XCTestCase {
             recorder.discard()
         }
     }
+
+    func testRunRecorderSplitsFollowLatchedUnitAndClampLength() {
+        // ~2.1 km due north at 4 m/s, 1 Hz fixes.
+        func run(splitMeters: Double) -> (splits: Int, distance: Double) {
+            let recorder = RunRecorder()
+            recorder.start(splitMeters: splitMeters)
+            let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+            let latPerMeter = 1.0 / 111_132.95
+            for i in 0...525 {
+                let ts = t0.addingTimeInterval(Double(i))
+                let loc = CLLocation(
+                    coordinate: CLLocationCoordinate2D(latitude: Double(i) * 4.0 * latPerMeter, longitude: 0.0),
+                    altitude: 10, horizontalAccuracy: 5, verticalAccuracy: 5, timestamp: ts)
+                recorder.ingestLocation(loc, now: ts)
+            }
+            defer { recorder.discard() }
+            return (recorder.splits.count, recorder.distanceMeters)
+        }
+
+        let km = run(splitMeters: 1000)
+        XCTAssertGreaterThan(km.distance, 2000)
+        XCTAssertEqual(km.splits, Int(km.distance / 1000))
+
+        let mi = run(splitMeters: UnitSystem.metersPerMile)
+        XCTAssertEqual(mi.splits, Int(mi.distance / UnitSystem.metersPerMile))
+
+        // A non-positive length must not hang the split loop: it's clamped to 1 m.
+        let clamped = run(splitMeters: 0)
+        XCTAssertEqual(clamped.splits, Int(clamped.distance))
+    }
 }

@@ -37,8 +37,8 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var lastElevationReference: Double?
     private var lastSplitElapsed: Double = 0
     private var nextSplitMeters: Double = 1000.0
-    /// Split length: 1 km or 1 mi, per the app's unit system. Read at `start()`.
-    var splitMeters: Double = 1000.0
+    /// Split length for the current run (1 km or 1 mi), latched by `start(splitMeters:)`.
+    private var activeSplitMeters: Double = 1000.0
     private var recentWindow: [(ts: Double, cumDist: Double)] = []
 
     override init() {
@@ -60,7 +60,9 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         manager.requestWhenInUseAuthorization()
     }
 
-    func start() {
+    /// `splitMeters` is the split length (1 km or 1 mi, per the app's unit system);
+    /// clamped to at least 1 m so the split loop always advances.
+    func start(splitMeters: Double = 1000.0) {
         guard state == .idle else { return }
         locationError = nil
         if authorizationStatus == .notDetermined {
@@ -79,7 +81,8 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         lastAcceptedLocation = nil
         lastElevationReference = nil
         lastSplitElapsed = 0
-        nextSplitMeters = splitMeters
+        activeSplitMeters = splitMeters.isFinite ? max(1.0, splitMeters) : 1000.0
+        nextSplitMeters = activeSplitMeters
         recentWindow = []
         state = .running
 
@@ -243,7 +246,7 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 let splitSec = max(1, currentElapsed - lastSplitElapsed)
                 splits.append(Split(index: splits.count + 1, durationSeconds: splitSec))
                 lastSplitElapsed = currentElapsed
-                nextSplitMeters += splitMeters
+                nextSplitMeters += activeSplitMeters
             }
         }
 

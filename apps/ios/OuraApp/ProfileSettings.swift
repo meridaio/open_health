@@ -98,9 +98,9 @@ struct ProfileSettingsView: View {
     @State private var importing = false
     @State private var message: String?
     @ObservedObject private var health = HealthExport.shared
-    @AppStorage(UnitSystem.storageKey) private var savedUnits: UnitSystem = .deviceDefault
-    /// Edited locally and committed on Save, like the rest of the sheet.
-    @State private var units: UnitSystem = .current
+    /// Display-only, so it applies immediately (like the Apple Health toggle) rather
+    /// than on Save: no profile write or model refresh for a units change.
+    @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
     let onSaved: () -> Void
 
     init(profile: Profile?, onSaved: @escaping () -> Void) {
@@ -253,7 +253,6 @@ struct ProfileSettingsView: View {
                     Button("Save") {
                         do {
                             try ProfileStore.save(profile)
-                            savedUnits = units
                             onSaved()
                             dismiss()
                         } catch { message = "Could not save: \(error.localizedDescription)" }
