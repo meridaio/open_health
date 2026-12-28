@@ -355,6 +355,43 @@ data class WakingActivityTimeline(
     val nowHour: Double? = null,
 )
 
+data class ActivityScrubReading(
+    val hour: Double,
+    val clock: String,
+    val met: Double?,
+)
+
+/**
+ * Map a normalized horizontal chart position (`0..1`) to its exact clock time and
+ * nearest activity bucket's MET value when covered by recorded buckets.
+ * Mirrors iOS `WakingActivityTimeline.reading(atFraction:)`.
+ */
+fun WakingActivityTimeline.readingAtFraction(fraction: Double): ActivityScrubReading {
+    val f = if (fraction.isFinite()) fraction.coerceIn(0.0, 1.0) else 0.0
+    val span = maxOf(1.0, endHour - startHour)
+    val hour = startHour + f * span
+    val clock = clockLabel(hour)
+    val met = if (points.isEmpty() || (nowHour != null && hour > nowHour + 1e-9)) {
+        null
+    } else {
+        val bucket = points.zipWithNext { a, b -> b.hour - a.hour }
+            .filter { it > 1e-6 }
+            .minOrNull() ?: 0.25
+        var nearest = points[0]
+        var bestDist = kotlin.math.abs(nearest.hour - hour)
+        for (i in 1 until points.size) {
+            val point = points[i]
+            val dist = kotlin.math.abs(point.hour - hour)
+            if (dist < bestDist - 1e-9 || (kotlin.math.abs(dist - bestDist) <= 1e-9 && point.hour > nearest.hour)) {
+                nearest = point
+                bestDist = dist
+            }
+        }
+        if (bestDist <= bucket * 0.75 + 1e-6) nearest.met else null
+    }
+    return ActivityScrubReading(hour = hour, clock = clock, met = met)
+}
+
 fun dayNowFraction(
     day: String,
     nowDay: String = LocalDate.now().format(Summary.YMD),
@@ -454,6 +491,6 @@ internal fun nextDay(day: String): String? {
 }
 
 internal fun clockLabel(hour: Double): String {
-    val totalMinutes = Math.round(hour * 60).toInt()
-    return "%02d:%02d".format((totalMinutes / 60) % 24, totalMinutes % 60)
+    val totalMinutes = ((Math.round(hour * 60).toInt() % 1440) + 1440) % 1440
+    return "%02d:%02d".format(totalMinutes / 60, totalMinutes % 60)
 }

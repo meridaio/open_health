@@ -80,7 +80,7 @@ longest in-bed night for a morning so a nap doesn't shadow the real sleep.
 
 - **Home layout**: same day-unit model everywhere, but the two native clients use thomas.md
   Quiet Ink (warm paper, hairlines, serif titles) while the web still uses its own teal/card
-  theme. Match *data/features*, not pixel-for-pixel layout. iOS opens details as sheets, Android
+  theme. Match *data/features*, not pixel-for-pixel layout. iOS pushes detail views on a `NavigationStack` (with swipe-to-go-back, keeping forms and sync as sheets), Android
   as bottom sheets / full-screen destinations, the web as stacked `<dialog>`s. Android
   substitutes the platform serif and monospace families for New York and SF Mono, which do not
   exist there.
@@ -208,8 +208,7 @@ upstream clang lacks, while a distro clang ships no compiler-rt or libunwind for
 - **Crash forensics**: iOS infers a low-memory kill from a leftover session log and subscribes
   to MetricKit. Android reads `ActivityManager.getHistoricalProcessExitReasons`, which reports
   the reason (LOW_MEMORY / ANR / native crash) directly.
-- **Polysomnograph crosshair**: web has a hover crosshair; iOS uses a touch scrubber
-  (drag across the lanes) — same idea, adapted to the input.
+- **Chart scrubbers**: web has a hover crosshair; iOS and Android use touch scrubbers on both the sleep (`Polysomnograph`) and activity (`MetProfile`) charts — same idea, adapted to the input.
 - **DNA explorer** (`/dna`): reads genome `*.vcf.gz` files and scores single-SNP **traits**
   against the editable `dna/catalog.json`, plus **polygenic scores** — the illustrative
   built-ins in the catalog *and* real [PGS Catalog](https://www.pgscatalog.org/) scoring

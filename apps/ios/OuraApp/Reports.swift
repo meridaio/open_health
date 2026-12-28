@@ -711,10 +711,32 @@ struct Readout: View {
 }
 
 // ── the polysomnograph: hypnogram + aligned signal lanes + a touch scrubber ──
+/// Horizontally centers its child at `x`, clamped inside the container bounds so a
+/// scrubber badge never clips past the left or right edge of the chart.
+private struct ClampedXLayout: Layout {
+    let x: CGFloat
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let height = subviews.first?.sizeThatFits(.unspecified).height ?? 0
+        return CGSize(width: proposal.width ?? 0, height: height)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        let size = subview.sizeThatFits(.unspecified)
+        let half = size.width / 2
+        let clampedX: CGFloat
+        if bounds.width <= size.width {
+            clampedX = bounds.midX
+        } else {
+            clampedX = min(max(bounds.minX + half, bounds.minX + x), bounds.maxX - half)
+        }
+        subview.place(at: CGPoint(x: clampedX, y: bounds.midY), anchor: .center, proposal: .unspecified)
+    }
+}
+
 struct Polysomnograph: View {
     let night: NightRow
     @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
-    @State private var cursorF: Double? = nil
+    @GestureState private var cursorF: Double? = nil
     private let gutterW: CGFloat = 76
     private let hypH: CGFloat = 84
     private let laneH: CGFloat = 44
@@ -793,21 +815,26 @@ struct Polysomnograph: View {
                     }
                     axisRow(win, plotW: plotW)
                 }
-                if let f = cursorF {
+                if let f = cursorF, plotW > 0 {
                     Rectangle().fill(Obs.ink.opacity(0.85)).frame(width: 1, height: totalH - axisH)
                         .offset(x: gutterW + CGFloat(f) * plotW)
                         .allowsHitTesting(false)
-                    Text(clockAt(win, f)).font(Obs.mono(10, .medium)).foregroundStyle(Obs.paper)
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(Obs.ink, in: RoundedRectangle(cornerRadius: 4))
-                        .offset(x: gutterW + CGFloat(f) * plotW - 18, y: -2)
-                        .allowsHitTesting(false)
+                    ClampedXLayout(x: CGFloat(f) * plotW) {
+                        Text(clockAt(win, f)).font(Obs.mono(10, .medium)).foregroundStyle(Obs.paper)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(Obs.ink, in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    .frame(width: max(0, plotW))
+                    .offset(x: gutterW, y: -2)
+                    .allowsHitTesting(false)
                 }
             }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { g in cursorF = Double(max(0, min(1, (g.location.x - gutterW) / plotW))) }
-                .onEnded { _ in cursorF = nil })
+                .updating($cursorF) { g, state, _ in
+                    guard plotW > 0 else { return }
+                    state = Double(max(0, min(1, (g.location.x - gutterW) / plotW)))
+                })
         }
         .frame(height: totalH)
     }
@@ -1358,35 +1385,33 @@ private struct SleepDebtChart: View {
 
 struct SleepDebtDetail: View {
     let debt: SleepDebtSummary
-    @Environment(\.dismiss) private var dismiss
     @State private var graph = DebtGraph.debt
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Obs.canvas.ignoresSafeArea()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 24) {
-                        if debt.valid {
-                            Text(debtDuration(debt.debt_min)).font(Obs.mono(34, .medium)).foregroundStyle(Obs.debt(debt.state))
-                            Text(debtStateCopy(debt.state)).font(Obs.prose(16)).foregroundStyle(Obs.ink2)
-                        } else {
-                            Text("Not enough data yet").font(Obs.prose(22, .semibold)).foregroundStyle(Obs.ink)
-                            Text("\(debt.valid_days) of 5 sleep days available within the past 2 weeks.")
-                                .font(Obs.mono(12)).foregroundStyle(Obs.ink2)
-                        }
-                        Picker("Graph", selection: $graph) {
-                            ForEach(DebtGraph.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }.pickerStyle(.segmented)
-                        SleepDebtChart(debt: debt, mode: graph)
-                        Rule("how it works")
-                        Text("Sleep debt estimates missed sleep over the past 14 days. Total sleep combines main sleep and naps, recent days carry more weight, and your sleep need (\(debtDuration(debt.need_h * 60))) is personalized from your typical sleep over the past 3 months, ignoring unusually short or long days.")
-                            .font(Obs.prose(14)).foregroundStyle(Obs.ink2).fixedSize(horizontal: false, vertical: true)
-                    }.padding(24)
-                }
+        ZStack {
+            Obs.canvas.ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    if debt.valid {
+                        Text(debtDuration(debt.debt_min)).font(Obs.mono(34, .medium)).foregroundStyle(Obs.debt(debt.state))
+                        Text(debtStateCopy(debt.state)).font(Obs.prose(16)).foregroundStyle(Obs.ink2)
+                    } else {
+                        Text("Not enough data yet").font(Obs.prose(22, .semibold)).foregroundStyle(Obs.ink)
+                        Text("\(debt.valid_days) of 5 sleep days available within the past 2 weeks.")
+                            .font(Obs.mono(12)).foregroundStyle(Obs.ink2)
+                    }
+                    Picker("Graph", selection: $graph) {
+                        ForEach(DebtGraph.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented)
+                    SleepDebtChart(debt: debt, mode: graph)
+                    Rule("how it works")
+                    Text("Sleep debt estimates missed sleep over the past 14 days. Total sleep combines main sleep and naps, recent days carry more weight, and your sleep need (\(debtDuration(debt.need_h * 60))) is personalized from your typical sleep over the past 3 months, ignoring unusually short or long days.")
+                        .font(Obs.prose(14)).foregroundStyle(Obs.ink2).fixedSize(horizontal: false, vertical: true)
+                }.padding(24)
             }
-            .navigationTitle("sleep debt").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
+        .navigationTitle("sleep debt")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
     }
 }
 
@@ -1412,7 +1437,6 @@ struct DayReportView: View {
     let s: Summary
     let day: String
     @State var tab: Tab
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.dayAnalysis) private var analysis
     @State private var refreshing: Tab?
     @State private var refreshMessages: [String: String] = [:]
@@ -1425,26 +1449,12 @@ struct DayReportView: View {
         ZStack {
             Obs.canvas.ignoresSafeArea()
             VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "chevron.left").font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(Obs.ink2)
-                            .frame(width: 34, height: 34)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Back")
-                    Text(day).font(Obs.mono(13, .medium)).foregroundStyle(Obs.ink)
-                        .lineLimit(1).fixedSize()
-                    Spacer(minLength: 6)
-                    Picker("", selection: $tab) {
-                        ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented).fixedSize()
-                    if let analysis { refreshButton(analysis) }
-                    exportMenu
+                Picker("Report", selection: $tab) {
+                    ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                .padding(.leading, 12).padding(.trailing, 14).padding(.vertical, 10)
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
                 .overlay(alignment: .bottom) { Rectangle().fill(Obs.trace.opacity(0.3)).frame(height: 0.5) }
 
                 ScrollView {
@@ -1462,7 +1472,15 @@ struct DayReportView: View {
                 }
             }
         }
-        .toolbar(.hidden, for: .navigationBar)
+        .navigationTitle(day)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if let analysis { refreshButton(analysis) }
+                exportMenu
+            }
+        }
         .sheet(isPresented: Binding(get: { exportFile != nil }, set: { if !$0 { exportFile = nil } })) {
             if let exportFile { DiagnosticsShare(url: exportFile) }
         }
@@ -1483,7 +1501,7 @@ struct DayReportView: View {
         }
     }
 
-    /// Rerun the selected analysis for this day. Lives in the header as an icon so the
+    /// Rerun the selected analysis for this day. Lives in the navigation bar so the
     /// report itself starts right under the title.
     private func refreshButton(_ analysis: DayAnalysisContext) -> some View {
         Button {
@@ -1501,10 +1519,7 @@ struct DayReportView: View {
                 else { Image(systemName: "arrow.clockwise").font(.system(size: 15, weight: .medium)) }
             }
             .foregroundStyle(Obs.ink2)
-            .frame(width: 34, height: 34)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .disabled(refreshing != nil || analysis.isBusy)
         .opacity(analysis.isBusy && refreshing == nil ? 0.4 : 1)
         .accessibilityLabel(refreshing == tab ? "Refreshing \(tab.rawValue.lowercased()) analysis"
@@ -1528,8 +1543,6 @@ struct DayReportView: View {
             Image(systemName: exportNote == nil ? "square.and.arrow.up" : "checkmark")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(Obs.ink2)
-                .frame(width: 34, height: 34)
-                .contentShape(Rectangle())
                 .contentTransition(.symbolEffect(.replace))
         }
         .accessibilityLabel(exportNote ?? "Export \(tab.rawValue.lowercased()) data as JSON")
@@ -1898,6 +1911,8 @@ private func compactSteps(_ steps: Double?) -> (value: String, unit: String) {
 // window. The timeline can cross midnight and says when its bedtime is estimated.
 private struct MetProfile: View {
     let timeline: WakingActivityTimeline
+    @GestureState private var cursorF: Double? = nil
+    private let chartH: CGFloat = 120
 
     private var ticks: [Double] {
         var result = [timeline.startHour]
@@ -1910,6 +1925,13 @@ private struct MetProfile: View {
         return result
     }
 
+    private func badgeText(for reading: WakingActivityTimeline.ScrubReading) -> String {
+        if let met = reading.met {
+            return "\(reading.clock) · \(String(format: "%.1f", met)) MET"
+        }
+        return reading.clock
+    }
+
     var body: some View {
         VStack(spacing: 7) {
             HStack {
@@ -1920,38 +1942,72 @@ private struct MetProfile: View {
             .font(Obs.mono(9, .medium))
             .foregroundStyle(Obs.ink2)
 
-            Canvas { ctx, size in
-                let span = max(1, timeline.endHour - timeline.startHour)
-                let x = { (hour: Double) in
-                    size.width * CGFloat((hour - timeline.startHour) / span)
-                }
-                for hour in ticks {
-                    let x = x(hour)
-                    ctx.stroke(Path { $0.move(to: CGPoint(x: x, y: 0)); $0.addLine(to: CGPoint(x: x, y: size.height)) },
-                               with: .color(Obs.trace.opacity(0.2)), lineWidth: 0.5)
-                }
-                let clipX: CGFloat? = timeline.nowHour.map { max(0, x($0)) }
-                if timeline.points.count > 1, (clipX ?? 1) > 0 {
-                    let peak = max(1, timeline.points.map(\.met).max() ?? 1)
-                    func pt(_ point: TimedActivityPoint) -> CGPoint {
-                        CGPoint(x: x(point.hour),
-                                y: 6 + (1 - CGFloat(min(1, point.met / peak))) * (size.height - 12))
+            GeometryReader { geo in
+                let plotW = geo.size.width
+                ZStack(alignment: .topLeading) {
+                    Canvas { ctx, size in
+                        let span = max(1, timeline.endHour - timeline.startHour)
+                        let x = { (hour: Double) in
+                            size.width * CGFloat((hour - timeline.startHour) / span)
+                        }
+                        for hour in ticks {
+                            let x = x(hour)
+                            ctx.stroke(Path { $0.move(to: CGPoint(x: x, y: 0)); $0.addLine(to: CGPoint(x: x, y: size.height)) },
+                                       with: .color(Obs.trace.opacity(0.2)), lineWidth: 0.5)
+                        }
+                        let clipX: CGFloat? = timeline.nowHour.map { max(0, x($0)) }
+                        if timeline.points.count > 1, (clipX ?? 1) > 0 {
+                            let peak = max(1, timeline.points.map(\.met).max() ?? 1)
+                            func pt(_ point: TimedActivityPoint) -> CGPoint {
+                                CGPoint(x: x(point.hour),
+                                        y: 6 + (1 - CGFloat(min(1, point.met / peak))) * (size.height - 12))
+                            }
+                            var line = Path(); line.move(to: pt(timeline.points[0]))
+                            for point in timeline.points.dropFirst() { line.addLine(to: pt(point)) }
+                            var area = line
+                            area.addLine(to: CGPoint(x: x(timeline.points.last!.hour), y: size.height))
+                            area.addLine(to: CGPoint(x: x(timeline.points[0].hour), y: size.height))
+                            area.closeSubpath()
+                            var dataCtx = ctx
+                            if let clipX {
+                                dataCtx.clip(to: Path(CGRect(x: -2, y: -2, width: clipX + 2, height: size.height + 4)))
+                            }
+                            dataCtx.fill(area, with: .color(Obs.chart.opacity(0.14)))
+                            dataCtx.stroke(line, with: .color(Obs.chart), lineWidth: 1.3)
+                        }
                     }
-                    var line = Path(); line.move(to: pt(timeline.points[0]))
-                    for point in timeline.points.dropFirst() { line.addLine(to: pt(point)) }
-                    var area = line
-                    area.addLine(to: CGPoint(x: x(timeline.points.last!.hour), y: size.height))
-                    area.addLine(to: CGPoint(x: x(timeline.points[0].hour), y: size.height))
-                    area.closeSubpath()
-                    var dataCtx = ctx
-                    if let clipX {
-                        dataCtx.clip(to: Path(CGRect(x: -2, y: -2, width: clipX + 2, height: size.height + 4)))
+                    if let f = cursorF, plotW > 0 {
+                        let reading = timeline.reading(atFraction: f)
+                        let cursorX = CGFloat(f) * plotW
+                        Rectangle()
+                            .fill(Obs.ink.opacity(0.85))
+                            .frame(width: 1, height: chartH)
+                            .offset(x: min(max(0, cursorX), max(0, plotW - 1)))
+                            .allowsHitTesting(false)
+                        ClampedXLayout(x: cursorX) {
+                            Text(badgeText(for: reading))
+                                .font(Obs.mono(10, .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(Obs.paper)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Obs.ink, in: RoundedRectangle(cornerRadius: 4))
+                        }
+                        .frame(width: plotW)
+                        .offset(y: -2)
+                        .allowsHitTesting(false)
                     }
-                    dataCtx.fill(area, with: .color(Obs.chart.opacity(0.14)))
-                    dataCtx.stroke(line, with: .color(Obs.chart), lineWidth: 1.3)
                 }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .updating($cursorF) { g, state, _ in
+                            guard plotW > 0 else { return }
+                            state = Double(max(0, min(1, g.location.x / plotW)))
+                        }
+                )
             }
-            .frame(height: 120)
+            .frame(height: chartH)
             GeometryReader { g in
                 let span = max(1, timeline.endHour - timeline.startHour)
                 ForEach(ticks, id: \.self) { hour in
