@@ -317,4 +317,77 @@ final class PersonalFeaturesTests: XCTestCase {
         ])
         XCTAssertNil(closedAfterMidnight.wakingActivityTimeline(for: "2026-12-26", now: date(2026, 12, 27, 0, 30), calendar: cal).nowHour)
     }
+
+    func testActivityTimelineScrubReading() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 27, hour: 16, minute: 5))!
+
+        // 96 × 15-min profile for 2026-12-27 where bucket i has MET = i / 10.0.
+        let profileToday = (0..<96).map { Double($0) / 10.0 }
+        // Next day post-midnight profile (bucket 0..3 -> 00:07.5 .. 00:52.5).
+        let profileNext = (0..<96).map { 10.0 + Double($0) }
+        var summary = Summary(nights: [
+            NightRow(ymd: "2026-12-26", start: "23:00", end: "07:00", wake_ymd: "2026-12-27", in_bed_h: 8),
+        ])
+        summary.activity_profile = ["2026-12-27": profileToday, "2026-12-28": profileNext]
+
+        let timeline = summary.wakingActivityTimeline(for: "2026-12-27", now: now, calendar: cal)
+        // startHour = 7.0, endHour = 23.0, span = 16.0h
+        let start = timeline.reading(atFraction: 0.0)
+        XCTAssertEqual(start.clock, "07:00")
+        XCTAssertEqual(start.met ?? -1, 2.8, accuracy: 1e-9) // bucket 28 covers 07:00-07:15 (midpoint 07:07.5)
+
+        let mid = timeline.reading(atFraction: 0.5)
+        XCTAssertEqual(mid.clock, "15:00")
+        XCTAssertEqual(mid.met ?? -1, 6.0, accuracy: 1e-9) // bucket 60 covers 15:00-15:15
+
+        // Exact minute resolution: 7.0 + 0.125 * 16 = 9.0, 7.0 + (2.53 / 16) * 16 = 9.53 ≈ 09:32
+        let exact = timeline.reading(atFraction: 2.53 / 16.0)
+        XCTAssertEqual(exact.clock, "09:32")
+        XCTAssertEqual(exact.met ?? -1, 3.8, accuracy: 1e-9) // bucket 38 (09:30-09:45, midpoint 09:37.5)
+
+        let end = timeline.reading(atFraction: 1.0)
+        XCTAssertEqual(end.clock, "23:00")
+        XCTAssertEqual(end.met ?? -1, 9.2, accuracy: 1e-9) // bucket 92 (23:00-23:15, midpoint 23:07.5)
+
+        // Clamping out-of-range and non-finite fractions.
+        XCTAssertEqual(timeline.reading(atFraction: -0.25), start)
+        XCTAssertEqual(timeline.reading(atFraction: 1.25), end)
+        XCTAssertEqual(timeline.reading(atFraction: .nan), start)
+
+        // Post-midnight wrap-around WITH next-day profile.
+        let lateWithNext = Summary(nights: [
+            NightRow(ymd: "2026-12-25", start: "01:00", end: "08:00", wake_ymd: "2026-12-25", in_bed_h: 7),
+        ])
+        var lateWithNextSummary = lateWithNext
+        lateWithNextSummary.activity_profile = ["2026-12-26": profileToday, "2026-12-27": profileNext]
+        let lateTimelineWithNext = lateWithNextSummary.wakingActivityTimeline(for: "2026-12-26", now: now, calendar: cal)
+        XCTAssertEqual(lateTimelineWithNext.endHour, 25.0, accuracy: 1e-9)
+        let afterMidnight = lateTimelineWithNext.reading(atFraction: (24.5 - lateTimelineWithNext.startHour) / (lateTimelineWithNext.endHour - lateTimelineWithNext.startHour))
+        XCTAssertEqual(afterMidnight.clock, "00:30")
+        XCTAssertNotNil(afterMidnight.met)
+        XCTAssertEqual(afterMidnight.met ?? -1, 12.0, accuracy: 1e-9) // next-day bucket 2 (00:30-00:45)
+
+        // Post-midnight wrap-around WITHOUT next-day profile leaves MET nil past midnight.
+        var lateWithoutNextSummary = lateWithNext
+        lateWithoutNextSummary.activity_profile = ["2026-12-26": profileToday]
+        let lateTimelineWithoutNext = lateWithoutNextSummary.wakingActivityTimeline(for: "2026-12-26", now: now, calendar: cal)
+        let afterMidnightMissing = lateTimelineWithoutNext.reading(atFraction: 1.0)
+        XCTAssertEqual(afterMidnightMissing.clock, "01:00")
+        XCTAssertNil(afterMidnightMissing.met)
+
+        // Empty points still resolve exact clock time with nil MET.
+        let emptyTimeline = WakingActivityTimeline(
+            startHour: 7.0,
+            endHour: 23.0,
+            nowHour: nil,
+            points: [],
+            startCaption: "wake 07:00",
+            endCaption: "bed 23:00"
+        )
+        let emptyMid = emptyTimeline.reading(atFraction: 0.5)
+        XCTAssertEqual(emptyMid.clock, "15:00")
+        XCTAssertNil(emptyMid.met)
+    }
 }

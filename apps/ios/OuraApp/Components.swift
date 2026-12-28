@@ -263,7 +263,6 @@ private enum YMD {
 struct VitalTrendView: View {
     let s: Summary
     let kind: VitalKind
-    @Environment(\.dismiss) private var dismiss
     @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
     @State private var period: VitalPeriod = .d30
 
@@ -288,64 +287,62 @@ struct VitalTrendView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Obs.canvas.ignoresSafeArea()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 22) {
-                        Text(kind.caption).font(Obs.prose(14)).foregroundStyle(Obs.ink2)
-                            .fixedSize(horizontal: false, vertical: true)
-                        // Heart rate is the one vital with all-day coverage, so it gets
-                        // the hour-by-hour range view above the nightly trend.
-                        if kind == .heartRate {
-                            HourlyHeartRateSection()
-                            ObsTag("nightly resting", icon: "moon.fill")
+        ZStack {
+            Obs.canvas.ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    Text(kind.caption).font(Obs.prose(14)).foregroundStyle(Obs.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    // Heart rate is the one vital with all-day coverage, so it gets
+                    // the hour-by-hour range view above the nightly trend.
+                    if kind == .heartRate {
+                        HourlyHeartRateSection()
+                        ObsTag("nightly resting", icon: "moon.fill")
+                    }
+                    Picker("Period", selection: $period) {
+                        ForEach(VitalPeriod.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    if let last = points.last {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(format(last.value)).font(Obs.mono(34, .medium)).foregroundStyle(Obs.ink)
+                            Text(kind.unit(units)).font(Obs.mono(14)).foregroundStyle(Obs.ink2)
                         }
-                        Picker("Period", selection: $period) {
-                            ForEach(VitalPeriod.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
-                        if let last = points.last {
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text(format(last.value)).font(Obs.mono(34, .medium)).foregroundStyle(Obs.ink)
-                                Text(kind.unit(units)).font(Obs.mono(14)).foregroundStyle(Obs.ink2)
+                        HStack(spacing: 8) {
+                            Text(last.date).font(Obs.mono(12)).foregroundStyle(Obs.muted)
+                            if let d = deltaPct {
+                                Text("\(d >= 0 ? "+" : "")\(d, specifier: "%.0f")% vs base")
+                                    .font(Obs.mono(12)).foregroundStyle(accent)
                             }
-                            HStack(spacing: 8) {
-                                Text(last.date).font(Obs.mono(12)).foregroundStyle(Obs.muted)
-                                if let d = deltaPct {
-                                    Text("\(d >= 0 ? "+" : "")\(d, specifier: "%.0f")% vs base")
-                                        .font(Obs.mono(12)).foregroundStyle(accent)
-                                }
-                            }
-                        }
-                        if points.count > 1, let window {
-                            VitalTrendChart(points: points, start: window.start, end: window.end,
-                                            baseline: kind.baseline(in: s),
-                                            accent: accent, decimals: kind.decimals)
-                            let values = points.map(\.value)
-                            let avg = values.reduce(0, +) / Double(values.count)
-                            VStack(spacing: 10) {
-                                ObsStat(label: "average", value: "\(format(avg)) \(kind.unit(units))")
-                                if let lo = values.min() { ObsStat(label: "low", value: "\(format(lo)) \(kind.unit(units))") }
-                                if let hi = values.max() { ObsStat(label: "high", value: "\(format(hi)) \(kind.unit(units))") }
-                                ObsStat(label: "nights", value: "\(points.count)")
-                            }
-                            .obsCard()
-                        } else if all.isEmpty {
-                            Text("No readings yet.")
-                                .font(Obs.mono(12)).foregroundStyle(Obs.ink2)
-                        } else {
-                            Text("Not enough nights in this period yet.")
-                                .font(Obs.mono(12)).foregroundStyle(Obs.ink2)
                         }
                     }
-                    .padding(24)
+                    if points.count > 1, let window {
+                        VitalTrendChart(points: points, start: window.start, end: window.end,
+                                        baseline: kind.baseline(in: s),
+                                        accent: accent, decimals: kind.decimals)
+                        let values = points.map(\.value)
+                        let avg = values.reduce(0, +) / Double(values.count)
+                        VStack(spacing: 10) {
+                            ObsStat(label: "average", value: "\(format(avg)) \(kind.unit(units))")
+                            if let lo = values.min() { ObsStat(label: "low", value: "\(format(lo)) \(kind.unit(units))") }
+                            if let hi = values.max() { ObsStat(label: "high", value: "\(format(hi)) \(kind.unit(units))") }
+                            ObsStat(label: "nights", value: "\(points.count)")
+                        }
+                        .obsCard()
+                    } else if all.isEmpty {
+                        Text("No readings yet.")
+                            .font(Obs.mono(12)).foregroundStyle(Obs.ink2)
+                    } else {
+                        Text("Not enough nights in this period yet.")
+                            .font(Obs.mono(12)).foregroundStyle(Obs.ink2)
+                    }
                 }
+                .padding(24)
             }
-            .navigationTitle(kind.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
+        .navigationTitle(kind.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
     }
 
     private var deltaPct: Double? {

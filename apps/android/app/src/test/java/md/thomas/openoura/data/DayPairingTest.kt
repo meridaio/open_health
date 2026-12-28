@@ -177,4 +177,70 @@ class DayPairingTest {
         )
         assertNull(closedAfterMidnight.wakingActivityTimeline("2026-12-26", "2026-12-27", LocalTime.of(0, 30)).nowHour)
     }
+
+    @Test
+    fun `activity timeline scrub reading resolves exact clock and bucket met`() {
+        val nowDay = "2026-12-27"
+        val nowTime = LocalTime.of(16, 5)
+        val profileToday = List(96) { it / 10.0 }
+        val profileNext = List(96) { 10.0 + it }
+
+        val summary = Summary(
+            nights = listOf(night("2026-12-26", "23:00", "07:00", inBedH = 8.0)),
+            activityProfile = mapOf("2026-12-27" to profileToday, "2026-12-28" to profileNext),
+        )
+        val timeline = summary.wakingActivityTimeline("2026-12-27", nowDay, nowTime)
+
+        val start = timeline.readingAtFraction(0.0)
+        assertEquals("07:00", start.clock)
+        assertEquals(2.8, start.met!!, 1e-9)
+
+        val mid = timeline.readingAtFraction(0.5)
+        assertEquals("15:00", mid.clock)
+        assertEquals(6.0, mid.met!!, 1e-9)
+
+        val exact = timeline.readingAtFraction(2.53 / 16.0)
+        assertEquals("09:32", exact.clock)
+        assertEquals(3.8, exact.met!!, 1e-9)
+
+        val end = timeline.readingAtFraction(1.0)
+        assertEquals("23:00", end.clock)
+        assertEquals(9.2, end.met!!, 1e-9)
+
+        assertEquals(start, timeline.readingAtFraction(-0.25))
+        assertEquals(end, timeline.readingAtFraction(1.25))
+        assertEquals(start, timeline.readingAtFraction(Double.NaN))
+
+        val lateWithNext = Summary(
+            nights = listOf(night("2026-12-25", "01:00", "08:00", inBedH = 7.0)),
+            activityProfile = mapOf("2026-12-26" to profileToday, "2026-12-27" to profileNext),
+        )
+        val lateTimelineWithNext = lateWithNext.wakingActivityTimeline("2026-12-26", nowDay, nowTime)
+        assertEquals(25.0, lateTimelineWithNext.endHour, 1e-9)
+        val afterMidnight = lateTimelineWithNext.readingAtFraction(
+            (24.5 - lateTimelineWithNext.startHour) / (lateTimelineWithNext.endHour - lateTimelineWithNext.startHour)
+        )
+        assertEquals("00:30", afterMidnight.clock)
+        assertEquals(12.0, afterMidnight.met!!, 1e-9)
+
+        val lateWithoutNext = Summary(
+            nights = listOf(night("2026-12-25", "01:00", "08:00", inBedH = 7.0)),
+            activityProfile = mapOf("2026-12-26" to profileToday),
+        )
+        val lateTimelineWithoutNext = lateWithoutNext.wakingActivityTimeline("2026-12-26", nowDay, nowTime)
+        val afterMidnightMissing = lateTimelineWithoutNext.readingAtFraction(1.0)
+        assertEquals("01:00", afterMidnightMissing.clock)
+        assertNull(afterMidnightMissing.met)
+
+        val emptyTimeline = WakingActivityTimeline(
+            startHour = 7.0,
+            endHour = 23.0,
+            points = emptyList(),
+            startCaption = "wake 07:00",
+            endCaption = "bed 23:00",
+        )
+        val emptyMid = emptyTimeline.readingAtFraction(0.5)
+        assertEquals("15:00", emptyMid.clock)
+        assertNull(emptyMid.met)
+    }
 }

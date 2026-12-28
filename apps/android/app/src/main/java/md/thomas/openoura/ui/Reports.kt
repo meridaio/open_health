@@ -3,6 +3,8 @@ package md.thomas.openoura.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -19,6 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -29,7 +34,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import md.thomas.openoura.data.NightRow
@@ -37,6 +45,7 @@ import md.thomas.openoura.data.Sleep
 import md.thomas.openoura.data.Summary
 import md.thomas.openoura.data.WakingActivityTimeline
 import md.thomas.openoura.data.clockLabel
+import md.thomas.openoura.data.readingAtFraction
 import md.thomas.openoura.data.wakingActivityTimeline
 import kotlin.math.max
 import kotlin.math.min
@@ -301,40 +310,97 @@ fun ActivityReport(s: Summary, day: String, modifier: Modifier = Modifier) {
 @Composable
 fun MetProfile(timeline: WakingActivityTimeline, modifier: Modifier = Modifier) {
     val colors = Obs.colors
-    Canvas(modifier.fillMaxWidth().height(120.dp)) {
-        val pts = timeline.points
-        val span = max(timeline.endHour - timeline.startHour, 1e-6)
+    var cursorF by remember(timeline) { mutableStateOf<Float?>(null) }
+    var plotWidthPx by remember { mutableFloatStateOf(0f) }
+    var badgeWidthPx by remember { mutableIntStateOf(0) }
 
-        drawHGrid(colors.rule)
-
-        if (pts.size >= 2) {
-            val peak = max(pts.maxOf { it.met }, 1.0)
-
-            fun pt(i: Int) = Offset(
-                (size.width * ((pts[i].hour - timeline.startHour) / span)).toFloat().coerceIn(0f, size.width),
-                (size.height * (1 - min(1.0, pts[i].met / peak))).toFloat(),
-            )
-
-            val line = Path().apply {
-                moveTo(pt(0).x, pt(0).y)
-                for (i in 1 until pts.size) lineTo(pt(i).x, pt(i).y)
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(120.dp)
+            .onSizeChanged { plotWidthPx = it.width.toFloat() }
+            .pointerInput(timeline) {
+                awaitEachGesture {
+                    try {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val width = max(1f, size.width.toFloat())
+                        cursorF = (down.position.x / width).coerceIn(0f, 1f)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!pointer.pressed) break
+                            cursorF = (pointer.position.x / width).coerceIn(0f, 1f)
+                            pointer.consume()
+                        }
+                    } finally {
+                        cursorF = null
+                    }
+                }
             }
-            val area = Path().apply {
-                addPath(line)
-                lineTo(pt(pts.size - 1).x, size.height)
-                lineTo(pt(0).x, size.height)
-                close()
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val pts = timeline.points
+            val span = max(timeline.endHour - timeline.startHour, 1e-6)
+
+            drawHGrid(colors.rule)
+
+            if (pts.size >= 2) {
+                val peak = max(pts.maxOf { it.met }, 1.0)
+
+                fun pt(i: Int) = Offset(
+                    (size.width * ((pts[i].hour - timeline.startHour) / span)).toFloat().coerceIn(0f, size.width),
+                    (size.height * (1 - min(1.0, pts[i].met / peak))).toFloat(),
+                )
+
+                val line = Path().apply {
+                    moveTo(pt(0).x, pt(0).y)
+                    for (i in 1 until pts.size) lineTo(pt(i).x, pt(i).y)
+                }
+                val area = Path().apply {
+                    addPath(line)
+                    lineTo(pt(pts.size - 1).x, size.height)
+                    lineTo(pt(0).x, size.height)
+                    close()
+                }
+                drawPath(area, colors.chart.copy(alpha = 0.14f))
+                drawPath(line, colors.chart.copy(alpha = 0.9f), style = Stroke(1.3f, join = StrokeJoin.Round))
             }
-            drawPath(area, colors.chart.copy(alpha = 0.14f))
-            drawPath(line, colors.chart.copy(alpha = 0.9f), style = Stroke(1.3f, join = StrokeJoin.Round))
+
+            timeline.nowHour?.let { nowHour ->
+                if (size.width > 0f) {
+                    val rawX = (size.width * ((nowHour - timeline.startHour) / span)).toFloat()
+                    val x = rawX.coerceIn(0.5f, max(0.5f, size.width - 0.5f))
+                    drawLine(colors.good.copy(alpha = 0.55f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
+                }
+            }
+
+            cursorF?.let { f ->
+                if (size.width > 0f) {
+                    val x = (size.width * f).coerceIn(0.5f, max(0.5f, size.width - 0.5f))
+                    drawLine(colors.ink.copy(alpha = 0.85f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
+                }
+            }
         }
 
-        timeline.nowHour?.let { nowHour ->
-            if (size.width > 0f) {
-                val rawX = (size.width * ((nowHour - timeline.startHour) / span)).toFloat()
-                val x = rawX.coerceIn(0.5f, max(0.5f, size.width - 0.5f))
-                drawLine(colors.good.copy(alpha = 0.55f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
-            }
+        cursorF?.let { f ->
+            val reading = timeline.readingAtFraction(f.toDouble())
+            val label = reading.met?.let { "${reading.clock} · %.1f MET".format(it) } ?: reading.clock
+            Text(
+                text = label,
+                modifier = Modifier
+                    .onSizeChanged { badgeWidthPx = it.width }
+                    .offset {
+                        val maxX = (plotWidthPx - badgeWidthPx).coerceAtLeast(0f)
+                        val x = ((plotWidthPx * f) - badgeWidthPx / 2f).coerceIn(0f, maxX)
+                        IntOffset(x.roundToInt(), 0)
+                    }
+                    .background(colors.ink, RoundedCornerShape(4.dp))
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                fontFamily = Obs.mono,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.paper,
+            )
         }
     }
 }

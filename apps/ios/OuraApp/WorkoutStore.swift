@@ -68,7 +68,7 @@ enum WorkoutSport: String, Codable, CaseIterable, Identifiable {
     var symbol: String { self == .run ? "figure.run" : "figure.pool.swim" }
 }
 
-struct PersonalWorkout: Identifiable, Codable, Equatable {
+struct PersonalWorkout: Identifiable, Codable, Hashable {
     var id: String
     var sport: WorkoutSport
     var startUnix: Double

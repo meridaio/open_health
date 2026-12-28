@@ -471,7 +471,7 @@ enum VitalKind: String, Identifiable, CaseIterable {
 }
 
 // selects which day + which tab the full-page report opens on.
-struct ReportSel: Identifiable { let day: String; let sleep: Bool; var id: String { day + (sleep ? "-s" : "-a") } }
+struct ReportSel: Identifiable, Hashable { let day: String; let sleep: Bool; var id: String { day + (sleep ? "-s" : "-a") } }
 
 // A calendar-day activity profile is convenient for storage, but people experience
 // activity between waking and going back to bed. This view model joins the tail of
@@ -489,6 +489,47 @@ struct WakingActivityTimeline {
     let points: [TimedActivityPoint]
     let startCaption: String
     let endCaption: String
+}
+
+extension WakingActivityTimeline {
+    struct ScrubReading: Equatable {
+        let hour: Double
+        let clock: String
+        let met: Double?
+    }
+
+    /// Map a normalized horizontal chart position (`0...1`) to its exact clock time
+    /// and nearest activity bucket's MET value when covered by recorded buckets.
+    func reading(atFraction fraction: Double) -> ScrubReading {
+        let f = min(1, max(0, fraction.isFinite ? fraction : 0))
+        let span = max(1, endHour - startHour)
+        let hour = startHour + f * span
+        let clock = clockLabel(hour)
+        let met: Double? = {
+            guard !points.isEmpty else { return nil }
+            let bucket: Double
+            if points.count >= 2 {
+                bucket = zip(points, points.dropFirst())
+                    .map { $1.hour - $0.hour }
+                    .filter { $0 > 1e-6 }
+                    .min() ?? 0.25
+            } else {
+                bucket = 0.25
+            }
+            var nearest = points[0]
+            var bestDist = abs(nearest.hour - hour)
+            for point in points.dropFirst() {
+                let dist = abs(point.hour - hour)
+                if dist < bestDist - 1e-9 || (abs(dist - bestDist) <= 1e-9 && point.hour > nearest.hour) {
+                    nearest = point
+                    bestDist = dist
+                }
+            }
+            guard bestDist <= bucket * 0.75 + 1e-6 else { return nil }
+            return nearest.met
+        }()
+        return ScrubReading(hour: hour, clock: clock, met: met)
+    }
 }
 
 extension Summary {
@@ -597,8 +638,8 @@ private func nextDay(after day: String, calendar: Calendar = .current) -> String
 }
 
 private func clockLabel(_ hour: Double) -> String {
-    let totalMinutes = Int((hour * 60).rounded())
-    return String(format: "%02d:%02d", (totalMinutes / 60) % 24, totalMinutes % 60)
+    let totalMinutes = ((Int((hour * 60).rounded()) % 1440) + 1440) % 1440
+    return String(format: "%02d:%02d", totalMinutes / 60, totalMinutes % 60)
 }
 
 /// Persists manual bedtime and wake-up adjustments in `bedtime_overrides.json` beside

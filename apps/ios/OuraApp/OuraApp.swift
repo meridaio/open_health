@@ -77,7 +77,6 @@ struct TodayCard: View {
 struct AllDaysView: View {
     let s: Summary
     @Environment(\.dayAnalysis) private var analysis
-    @Environment(\.dismiss) private var dismiss
 
     private static let ymd: DateFormatter = {
         let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"; return f
@@ -103,29 +102,27 @@ struct AllDaysView: View {
 
     var body: some View {
         let s = analysis?.summary ?? s
-        NavigationStack {
-            ZStack {
-                Obs.canvas.ignoresSafeArea()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(groups(s.days), id: \.title) { group in
-                            Text(group.title.uppercased()).font(Obs.mono(10, .medium)).tracking(1.4)
-                                .foregroundStyle(Obs.muted)
-                                .padding(.top, 22).padding(.bottom, 8)
-                            ForEach(group.days, id: \.self) { day in
-                                NavigationLink { DayReportView(s: s, day: day, tab: .sleep) } label: { row(s, day) }
-                                    .buttonStyle(.plain)
-                                if day != group.days.last { Rectangle().fill(Obs.rule).frame(height: 1) }
-                            }
+        ZStack {
+            Obs.canvas.ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(groups(s.days), id: \.title) { group in
+                        Text(group.title.uppercased()).font(Obs.mono(10, .medium)).tracking(1.4)
+                            .foregroundStyle(Obs.muted)
+                            .padding(.top, 22).padding(.bottom, 8)
+                        ForEach(group.days, id: \.self) { day in
+                            NavigationLink(value: AppRoute.dayReport(ReportSel(day: day, sleep: true))) { row(s, day) }
+                                .buttonStyle(.plain)
+                            if day != group.days.last { Rectangle().fill(Obs.rule).frame(height: 1) }
                         }
                     }
-                    .padding(.horizontal, 24).padding(.bottom, 24)
                 }
+                .padding(.horizontal, 24).padding(.bottom, 24)
             }
-            .navigationTitle("All days")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
+        .navigationTitle("All days")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
     }
 
     @ViewBuilder private func row(_ s: Summary, _ day: String) -> some View {
@@ -808,31 +805,42 @@ private struct SyncIndicatorButton: View {
     }
 }
 
+enum AppRoute: Hashable {
+    case dayReport(ReportSel)
+    case allDays
+    case allWorkouts
+    case workoutDetail(PersonalWorkout)
+    case sleepDebt
+    case vital(VitalKind)
+}
+
 // ── root ─────────────────────────────────────────────────────────────────────
 struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var s: Summary? = SummaryCache.load()
-    @State private var report: ReportSel?
+    @State private var navPath: [AppRoute] = []
+    @State private var launchArgsApplied = false
     /// QA hooks for `simctl launch … -openSync` / `-openDay YYYY-MM-DD [activity]`, so
     /// a screen can be captured without driving the UI. Ignored in normal launches.
     private func applyLaunchArguments() {
+        guard !launchArgsApplied else { return }
+        launchArgsApplied = true
         let args = CommandLine.arguments
         if args.contains("-openSync") { showSync = true }
-        if args.contains("-openAllDays") { showAllDays = true }
+        if args.contains("-openAllDays") { push(.allDays) }
         if let index = args.firstIndex(of: "-openDay"), index + 1 < args.count {
-            report = ReportSel(day: args[index + 1], sleep: !args.contains("activity"))
+            push(.dayReport(ReportSel(day: args[index + 1], sleep: !args.contains("activity"))))
         }
     }
-    @State private var showAllDays = false
+    private func push(_ route: AppRoute) {
+        guard navPath.last != route else { return }
+        navPath.append(route)
+    }
     @State private var showSync = false
     @State private var showProfile = false
-    @State private var showSleepDebt = false
     @State private var showRunRecorder = false
     @State private var showSwimLog = false
-    @State private var showAllWorkouts = false
-    @State private var selectedWorkout: PersonalWorkout?
     @State private var personalWorkouts: [PersonalWorkout] = []
-    @State private var vital: VitalKind?
     @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
     @State private var loadGeneration = 0
     @State private var isRefreshingSummary = false
@@ -865,30 +873,32 @@ struct RootView: View {
         return stamp.isEmpty ? "latest sync" : "latest · \(stamp)"
     }
     var body: some View {
-        ZStack {
-            Obs.canvas.ignoresSafeArea()
-            if let s {
-                content(s)
-            } else {
-                VStack(spacing: 14) {
-                    ProgressView().tint(Obs.ink)
-                    Text("Loading your data…").font(Obs.mono(12)).foregroundStyle(Obs.ink2)
+        NavigationStack(path: $navPath) {
+            ZStack {
+                Obs.canvas.ignoresSafeArea()
+                if let s {
+                    content(s)
+                } else {
+                    VStack(spacing: 14) {
+                        ProgressView().tint(Obs.ink)
+                        Text("Loading your data…").font(Obs.mono(12)).foregroundStyle(Obs.ink2)
+                    }
                 }
             }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: AppRoute.self) { route in
+                destinationView(for: route)
+            }
         }
-        .fullScreenCover(item: $report) { sel in if let s { DayReportView(s: s, day: sel.day, tab: sel.sleep ? .sleep : .activity) } }
+        .tint(Obs.ink)
         .fullScreenCover(isPresented: $showRunRecorder) { RunRecorderView() }
         .sheet(isPresented: $showSwimLog) { SwimLogSheet() }
-        .sheet(isPresented: $showAllWorkouts) { WorkoutsListView() }
-        .sheet(item: $selectedWorkout) { w in NavigationStack { WorkoutDetailView(workout: w) } }
-        .sheet(isPresented: $showAllDays) { if let s { AllDaysView(s: s) } }
         .onAppear(perform: applyLaunchArguments)
         .sheet(isPresented: $showSync) {
             SyncView(ring: ring, onSynced: refreshAfterSync, onReset: resetAndReload)
         }
         .sheet(isPresented: $showProfile) { ProfileSettingsView(profile: s?.profile, onSaved: refreshDerivedData) }
-        .sheet(isPresented: $showSleepDebt) { if let debt = s?.sleepDebt { SleepDebtDetail(debt: debt) } }
-        .sheet(item: $vital) { kind in if let s { VitalTrendView(s: s, kind: kind) } }
         #if TORCH
         .environment(\.dayAnalysis, DayAnalysisContext(summary: s,
             isBusy: isRefreshingSummary || ring.busy, refresh: refreshDayAnalysis))
@@ -913,6 +923,48 @@ struct RootView: View {
                 WorkCoordinator.shared.invalidateAnalysis()
             }
         }
+    }
+
+    @ViewBuilder
+    private func destinationView(for route: AppRoute) -> some View {
+        switch route {
+        case .dayReport(let sel):
+            if let s {
+                DayReportView(s: s, day: sel.day, tab: sel.sleep ? .sleep : .activity)
+            } else {
+                loadingDestination
+            }
+        case .allDays:
+            if let s {
+                AllDaysView(s: s)
+            } else {
+                loadingDestination
+            }
+        case .allWorkouts:
+            WorkoutsListView()
+        case .workoutDetail(let w):
+            WorkoutDetailView(workout: w)
+        case .sleepDebt:
+            if let debt = s?.sleepDebt {
+                SleepDebtDetail(debt: debt)
+            } else {
+                loadingDestination
+            }
+        case .vital(let kind):
+            if let s {
+                VitalTrendView(s: s, kind: kind)
+            } else {
+                loadingDestination
+            }
+        }
+    }
+
+    private var loadingDestination: some View {
+        ZStack {
+            Obs.canvas.ignoresSafeArea()
+            ProgressView().tint(Obs.ink)
+        }
+        .toolbar(.visible, for: .navigationBar)
     }
 
     private func reloadWorkouts() {
@@ -1106,8 +1158,8 @@ struct RootView: View {
                             workouts: personalWorkouts,
                             onStartRun: { showRunRecorder = true },
                             onLogSwim: { showSwimLog = true },
-                            onOpenAll: { showAllWorkouts = true },
-                            onSelect: { selectedWorkout = $0 }
+                            onOpenAll: { push(.allWorkouts) },
+                            onSelect: { push(.workoutDetail($0)) }
                         )
                     } else {
                         // digest headline
@@ -1135,8 +1187,8 @@ struct RootView: View {
                             }
                             .animation(.easeInOut(duration: 0.2), value: ring.busy || isRefreshingSummary)
                             TodayCard(s: s, day: day,
-                                      onSleep: { report = ReportSel(day: day, sleep: true) },
-                                      onActivity: { report = ReportSel(day: day, sleep: false) })
+                                      onSleep: { push(.dayReport(ReportSel(day: day, sleep: true))) },
+                                      onActivity: { push(.dayReport(ReportSel(day: day, sleep: false))) })
                         }
 
                         // runs & swims — GPS runs (phone + ring) and ring-only swims
@@ -1145,8 +1197,8 @@ struct RootView: View {
                             workouts: personalWorkouts,
                             onStartRun: { showRunRecorder = true },
                             onLogSwim: { showSwimLog = true },
-                            onOpenAll: { showAllWorkouts = true },
-                            onSelect: { selectedWorkout = $0 }
+                            onOpenAll: { push(.allWorkouts) },
+                            onSelect: { push(.workoutDetail($0)) }
                         )
 
                         // vitals
@@ -1156,7 +1208,7 @@ struct RootView: View {
                             VitalCell(tag: "nightly hrv", value: f(s.vitals.hrv.latest), unit: "ms",
                                       delta: s.vitals.hrv.delta_pct, series: s.vitals.hrv.series,
                                       baseline: s.vitals.hrv.baseline,
-                                      action: { vital = .hrv })
+                                      action: { push(.vital(.hrv)) })
                             VitalCell(tag: "heart rate",
                                       value: f(latestHR?.latest ?? s.vitals.rhr.latest), unit: "bpm",
                                       series: s.vitals.rhr.series,
@@ -1164,7 +1216,7 @@ struct RootView: View {
                                       deltaGoodWhenPositive: false,
                                       detail: latestHR.map { latestLabel(date: $0.date, time: $0.hm) }
                                           ?? "nightly minimum",
-                                      action: { vital = .heartRate })
+                                      action: { push(.vital(.heartRate)) })
                         }
                         HStack(alignment: .top, spacing: 24) {
                             VitalCell(tag: "skin temp",
@@ -1172,16 +1224,16 @@ struct RootView: View {
                                       unit: VitalKind.temp.unit(units),
                                       series: recentTemperatures,
                                       detail: latestTemp.map { latestLabel(date: s.wakeYmd($0)) },
-                                      action: { vital = .temp })
+                                      action: { push(.vital(.temp)) })
                             VitalCell(tag: "blood o₂", value: f(latestOxygen?.spo2_mean), unit: "%",
                                       series: recentOxygen,
                                       detail: latestOxygen.map { latestLabel(date: s.wakeYmd($0)) },
-                                      action: { vital = .oxygen })
+                                      action: { push(.vital(.oxygen)) })
                         }
 
                         if let debt = s.sleepDebt {
                             ObsRule()
-                            SleepDebtCard(debt: debt) { showSleepDebt = true }
+                            SleepDebtCard(debt: debt) { push(.sleepDebt) }
                         }
 
                         // Torch build: Oura's own illness model. Otherwise the shared
@@ -1212,7 +1264,7 @@ struct RootView: View {
                         // browse every day → per-day detail (sleep + activity)
                         if !s.days.isEmpty {
                             ObsRule()
-                            Button { showAllDays = true } label: {
+                            Button { push(.allDays) } label: {
                                 HStack {
                                     ObsTag("all days", icon: "calendar")
                                     Text("\(s.days.count)").font(Obs.mono(11)).foregroundStyle(Obs.muted)

@@ -130,7 +130,6 @@ struct WorkoutListRow: View {
 }
 
 struct WorkoutsListView: View {
-    @Environment(\.dismiss) private var dismiss
     @State private var filter: WorkoutSport? = nil
     @State private var workouts: [PersonalWorkout] = []
     @State private var showRunRecorder = false
@@ -141,89 +140,82 @@ struct WorkoutsListView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Obs.canvas.ignoresSafeArea()
-                VStack(spacing: 0) {
-                    Picker("Filter", selection: $filter) {
-                        Text("All").tag(WorkoutSport?.none)
-                        Text("Runs").tag(WorkoutSport?.some(.run))
-                        Text("Swims").tag(WorkoutSport?.some(.swim))
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
-                    .onChange(of: filter) { _, _ in reload() }
+        ZStack {
+            Obs.canvas.ignoresSafeArea()
+            VStack(spacing: 0) {
+                Picker("Filter", selection: $filter) {
+                    Text("All").tag(WorkoutSport?.none)
+                    Text("Runs").tag(WorkoutSport?.some(.run))
+                    Text("Swims").tag(WorkoutSport?.some(.swim))
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .onChange(of: filter) { _, _ in reload() }
 
-                    if workouts.isEmpty {
-                        Spacer()
-                        VStack(spacing: 10) {
-                            Image(systemName: "figure.run")
-                                .font(.system(size: 28))
-                                .foregroundStyle(Obs.muted)
-                            Text("No workouts recorded yet")
-                                .font(Obs.serif(18))
-                                .foregroundStyle(Obs.ink)
-                            Text("Start a GPS run or log a swim after stepping out of the pool.")
-                                .font(Obs.mono(12))
-                                .foregroundStyle(Obs.muted)
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal, 36)
-                        }
-                        Spacer()
-                    } else {
-                        List {
-                            ForEach(workouts) { w in
-                                NavigationLink {
-                                    WorkoutDetailView(workout: w)
-                                } label: {
-                                    WorkoutListRow(workout: w)
-                                }
-                                .listRowBackground(Obs.paper)
-                            }
-                            .onDelete { offsets in
-                                for i in offsets {
-                                    try? WorkoutStore.shared.delete(id: workouts[i].id)
-                                }
-                                reload()
-                            }
-                        }
-                        .listStyle(.plain)
-                        .scrollContentBackground(.hidden)
+                if workouts.isEmpty {
+                    Spacer()
+                    VStack(spacing: 10) {
+                        Image(systemName: "figure.run")
+                            .font(.system(size: 28))
+                            .foregroundStyle(Obs.muted)
+                        Text("No workouts recorded yet")
+                            .font(Obs.serif(18))
+                            .foregroundStyle(Obs.ink)
+                        Text("Start a GPS run or log a swim after stepping out of the pool.")
+                            .font(Obs.mono(12))
+                            .foregroundStyle(Obs.muted)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 36)
                     }
+                    Spacer()
+                } else {
+                    List {
+                        ForEach(workouts) { w in
+                            NavigationLink(value: AppRoute.workoutDetail(w)) {
+                                WorkoutListRow(workout: w)
+                            }
+                            .listRowBackground(Obs.paper)
+                        }
+                        .onDelete { offsets in
+                            for i in offsets {
+                                try? WorkoutStore.shared.delete(id: workouts[i].id)
+                            }
+                            reload()
+                        }
+                    }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                 }
             }
-            .navigationTitle("Runs & Swims")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Menu {
-                        Button { showRunRecorder = true } label: {
-                            Label("Start GPS run", systemImage: "figure.run")
-                        }
-                        Button { showSwimSheet = true } label: {
-                            Label("Log swim", systemImage: "figure.pool.swim")
-                        }
-                    } label: {
-                        Image(systemName: "plus")
-                            .foregroundStyle(Obs.ink)
+        }
+        .navigationTitle("Runs & Swims")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button { showRunRecorder = true } label: {
+                        Label("Start GPS run", systemImage: "figure.run")
                     }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
+                    Button { showSwimSheet = true } label: {
+                        Label("Log swim", systemImage: "figure.pool.swim")
+                    }
+                } label: {
+                    Image(systemName: "plus")
                         .foregroundStyle(Obs.ink)
                 }
             }
-            .onAppear(perform: reload)
-            .onReceive(NotificationCenter.default.publisher(for: WorkoutStore.didChangeNotification)) { _ in
-                reload()
-            }
-            .fullScreenCover(isPresented: $showRunRecorder) {
-                RunRecorderView()
-            }
-            .sheet(isPresented: $showSwimSheet) {
-                SwimLogSheet()
-            }
+        }
+        .onAppear(perform: reload)
+        .onReceive(NotificationCenter.default.publisher(for: WorkoutStore.didChangeNotification)) { _ in
+            reload()
+        }
+        .fullScreenCover(isPresented: $showRunRecorder) {
+            RunRecorderView()
+        }
+        .sheet(isPresented: $showSwimSheet) {
+            SwimLogSheet()
         }
     }
 }
@@ -733,6 +725,7 @@ struct WorkoutDetailView: View {
         }
         .background(Obs.paper)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
         .onAppear {
             points = WorkoutStore.shared.routePoints(workoutId: workout.id)
             loadRingMetrics()
