@@ -507,6 +507,7 @@ extension WakingActivityTimeline {
         let clock = clockLabel(hour)
         let met: Double? = {
             guard !points.isEmpty else { return nil }
+            if let nowHour, hour > nowHour + 1e-9 { return nil }
             let bucket: Double
             if points.count >= 2 {
                 bucket = zip(points, points.dropFirst())

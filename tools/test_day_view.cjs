@@ -21,18 +21,29 @@ const night = { ymd: '2026-09-25', wake_ymd: '2026-09-26', start_unix: start,
   stages_full: [2, 0, 4], staging_complete: false, metrics: {},
   series_t: { motion: [[start + 60, 2]], hr: [[start, 60], [start + 300, 62]] }, series: {} };
 const data = { tz: 5.75, nights: [night], activity_daily: {}, activity_profile: {}, activity: [] };
-// Verify "now" line placement on both calendar-day ridge and day-axis movement lane.
+// Verify clipping at "now" with no vertical indicator line on ridge and movement lane.
 const noonMs = Date.UTC(2026, 8, 26, 12, 0) - 5.75 * 3600 * 1000;
 assert(Math.abs(w.dayNowFraction(data, '2026-09-26', noonMs) - 0.5) < 1e-9);
 assert.equal(w.dayNowFraction(data, '2026-09-25', noonMs), null);
 assert.equal(w.dayNowFraction(data, '2026-09-27', noonMs), null);
-assert(w.ridgeSvg([0, 1, 2], 0.5).includes('<line class="now-line" x1="50.00"'));
-assert(!w.ridgeSvg([0, 1, 2], null).includes('now-line'));
+const halfRidge = w.ridgeSvg([0, 1, 2], 0.5);
+assert(halfRidge.includes('<clipPath') && halfRidge.includes('width="52.00"'));
+assert(!halfRidge.includes('now-line'));
+const zeroRidge = w.ridgeSvg([0, 1, 2], 0);
+assert(!zeroRidge.includes('<path') && !zeroRidge.includes('now-line'));
+const unclippedRidge = w.ridgeSvg([0, 1, 2], null);
+assert(unclippedRidge.includes('<path') && !unclippedRidge.includes('clipPath') && !unclippedRidge.includes('now-line'));
 const axis = w.dayAxis(data, '2026-09-26');
-const expectedX = (axis.frac(noonMs / 1000) * 1000).toFixed(1);
-assert(w.movementSvg([0, 1, 2], axis, 1000, 90, noonMs / 1000).includes(`<line class="now-line" x1="${expectedX}"`));
-assert(!w.movementSvg([0, 1, 2], axis, 1000, 90, axis.dayStart - 60).includes('now-line'));
-assert(!w.movementSvg([0, 1, 2], axis, 1000, 90, axis.t1 + 60).includes('now-line'));
+const expectedClipW = (axis.frac(noonMs / 1000) * 1000 + 2).toFixed(1);
+const midMovement = w.movementSvg([0, 1, 2], axis, 1000, 90, noonMs / 1000);
+assert(midMovement.includes('<clipPath') && midMovement.includes(`width="${expectedClipW}"`));
+assert(!midMovement.includes('now-line'));
+const startMovement = w.movementSvg([0, 1, 2], axis, 1000, 90, axis.dayStart);
+assert(!startMovement.includes('<path') && !startMovement.includes('now-line'));
+const preMovement = w.movementSvg([0, 1, 2], axis, 1000, 90, axis.dayStart - 60);
+assert(preMovement.includes('<path') && !preMovement.includes('clipPath') && !preMovement.includes('now-line'));
+const pastMovement = w.movementSvg([0, 1, 2], axis, 1000, 90, axis.t1 + 60);
+assert(pastMovement.includes('<path') && !pastMovement.includes('clipPath') && !pastMovement.includes('now-line'));
 w.openDayPage(data, '2026-09-26');
 assert(w.document.querySelector('#sec-sleep'));
 assert(w.document.querySelector('#sec-activity'));

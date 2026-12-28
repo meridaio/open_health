@@ -378,7 +378,6 @@ body {
 /* movement ridge (shared by card + detail) */
 .day-ridge { display: block; width: 100%; height: 40px; margin: 4px 0 2px; overflow: visible; }
 .day-ridge path { fill: color-mix(in oklab, var(--accent) 16%, transparent); stroke: color-mix(in oklab, var(--accent) 55%, transparent); stroke-width: 1; vector-effect: non-scaling-stroke; }
-.now-line { stroke: var(--good); stroke-opacity: 0.55; stroke-width: 1; vector-effect: non-scaling-stroke; }
 .day-sessions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 11px; }
 /* "Your day" heart-rate strip: the Heart rate tab's bars, compact, on the ridge's 24 h */
 .day-hr-plot { height: 44px; margin-top: 4px; }

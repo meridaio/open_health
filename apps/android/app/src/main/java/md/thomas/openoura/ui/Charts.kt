@@ -4,9 +4,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -19,8 +20,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import java.time.LocalDateTime
 import kotlin.math.abs
@@ -179,19 +184,38 @@ fun Hypnogram(stages: List<Int>, height: Dp = 40.dp, modifier: Modifier = Modifi
     }
 }
 
-/** Returns the current local date-time and refreshes on each minute boundary. */
+/**
+ * Returns the current local date-time, refreshing immediately on start/resume (so waking
+ * from screen lock never waits out a paused `uptimeMillis` delay) and on every local
+ * minute boundary while active.
+ */
 @Composable
 internal fun rememberCurrentDateTime(): LocalDateTime {
-    var now by remember { mutableStateOf(LocalDateTime.now()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            val current = LocalDateTime.now()
-            now = current
-            val waitMs = ((60 - current.second) * 1000L - current.nano / 1_000_000L).coerceAtLeast(1000L)
-            delay(waitMs)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var tick by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_RESUME) {
+                tick++
+            }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    return now
+
+    LaunchedEffect(tick) {
+        val current = LocalDateTime.now()
+        val waitMs = ((60 - current.second) * 1000L - current.nano / 1_000_000L + 50L).coerceAtLeast(50L)
+        delay(waitMs)
+        tick++
+    }
+
+    // Read `tick` so every resume or minute tick triggers recomposition, while always
+    // returning live `LocalDateTime.now()` so any sync-driven recomposition is never stale.
+    @Suppress("UNUSED_VARIABLE")
+    val currentTick = tick
+    return LocalDateTime.now()
 }
 
 /**
@@ -208,30 +232,35 @@ fun MovementRidge(
     val colors = Obs.colors
     Canvas(modifier.fillMaxWidth().height(height)) {
         if (profile.size < 2) return@Canvas
-        val peak = max(profile.max(), 0.5)
-        val n = profile.size
-        fun pt(i: Int) = Offset(
-            size.width * i / (n - 1).toFloat(),
-            size.height * (1f - min(1.0, profile[i] / peak).toFloat()),
-        )
+        val validNow = nowFraction?.takeIf { it.isFinite() && it in 0f..1f && size.width > 0f }
+        val clipX = validNow?.let { size.width * it }
+        if (clipX == null || clipX > 0f) {
+            val peak = max(profile.max(), 0.5)
+            val n = profile.size
+            fun pt(i: Int) = Offset(
+                size.width * i / (n - 1).toFloat(),
+                size.height * (1f - min(1.0, profile[i] / peak).toFloat()),
+            )
 
-        val area = Path().apply {
-            moveTo(0f, size.height)
-            for (i in 0 until n) lineTo(pt(i).x, pt(i).y)
-            lineTo(size.width, size.height)
-            close()
-        }
-        drawPath(area, colors.chart.copy(alpha = 0.14f))
-
-        val line = Path().apply {
-            moveTo(pt(0).x, pt(0).y)
-            for (i in 1 until n) lineTo(pt(i).x, pt(i).y)
-        }
-        drawPath(line, colors.chart.copy(alpha = 0.85f), style = Stroke(1.2f, join = StrokeJoin.Round))
-
-        if (nowFraction != null && nowFraction.isFinite() && nowFraction in 0f..1f && size.width > 0f) {
-            val x = (size.width * nowFraction).coerceIn(0.5f, max(0.5f, size.width - 0.5f))
-            drawLine(colors.good.copy(alpha = 0.55f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
+            val area = Path().apply {
+                moveTo(0f, size.height)
+                for (i in 0 until n) lineTo(pt(i).x, pt(i).y)
+                lineTo(size.width, size.height)
+                close()
+            }
+            val line = Path().apply {
+                moveTo(pt(0).x, pt(0).y)
+                for (i in 1 until n) lineTo(pt(i).x, pt(i).y)
+            }
+            if (clipX != null) {
+                clipRect(left = -4f, top = -4f, right = clipX, bottom = size.height + 4f) {
+                    drawPath(area, colors.chart.copy(alpha = 0.14f))
+                    drawPath(line, colors.chart.copy(alpha = 0.85f), style = Stroke(1.2f, join = StrokeJoin.Round))
+                }
+            } else {
+                drawPath(area, colors.chart.copy(alpha = 0.14f))
+                drawPath(line, colors.chart.copy(alpha = 0.85f), style = Stroke(1.2f, join = StrokeJoin.Round))
+            }
         }
     }
 }

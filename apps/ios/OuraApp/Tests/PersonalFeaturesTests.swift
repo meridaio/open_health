@@ -323,40 +323,56 @@ final class PersonalFeaturesTests: XCTestCase {
         cal.timeZone = TimeZone(secondsFromGMT: 0)!
         let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 27, hour: 16, minute: 5))!
 
-        // 96 × 15-min profile for 2026-12-27 where bucket i has MET = i / 10.0.
+        // 96 × 15-min profile where bucket i has MET = i / 10.0.
         let profileToday = (0..<96).map { Double($0) / 10.0 }
         // Next day post-midnight profile (bucket 0..3 -> 00:07.5 .. 00:52.5).
         let profileNext = (0..<96).map { 10.0 + Double($0) }
-        var summary = Summary(nights: [
-            NightRow(ymd: "2026-12-26", start: "23:00", end: "07:00", wake_ymd: "2026-12-27", in_bed_h: 8),
-        ])
-        summary.activity_profile = ["2026-12-27": profileToday, "2026-12-28": profileNext]
 
-        let timeline = summary.wakingActivityTimeline(for: "2026-12-27", now: now, calendar: cal)
+        // Past day (2026-12-26, nowHour == nil): full waking day has recorded MET values.
+        var pastSummary = Summary(nights: [
+            NightRow(ymd: "2026-12-25", start: "23:00", end: "07:00", wake_ymd: "2026-12-26", in_bed_h: 8),
+        ])
+        pastSummary.activity_profile = ["2026-12-26": profileToday, "2026-12-27": profileNext]
+
+        let pastTimeline = pastSummary.wakingActivityTimeline(for: "2026-12-26", now: now, calendar: cal)
+        XCTAssertNil(pastTimeline.nowHour)
         // startHour = 7.0, endHour = 23.0, span = 16.0h
-        let start = timeline.reading(atFraction: 0.0)
+        let start = pastTimeline.reading(atFraction: 0.0)
         XCTAssertEqual(start.clock, "07:00")
         XCTAssertEqual(start.met ?? -1, 2.8, accuracy: 1e-9) // bucket 28 covers 07:00-07:15 (midpoint 07:07.5)
 
-        let mid = timeline.reading(atFraction: 0.5)
+        let mid = pastTimeline.reading(atFraction: 0.5)
         XCTAssertEqual(mid.clock, "15:00")
         XCTAssertEqual(mid.met ?? -1, 6.0, accuracy: 1e-9) // bucket 60 covers 15:00-15:15
 
-        // Exact minute resolution: 7.0 + 0.125 * 16 = 9.0, 7.0 + (2.53 / 16) * 16 = 9.53 ≈ 09:32
-        let exact = timeline.reading(atFraction: 2.53 / 16.0)
+        // Exact minute resolution: 7.0 + (2.53 / 16) * 16 = 9.53 ≈ 09:32
+        let exact = pastTimeline.reading(atFraction: 2.53 / 16.0)
         XCTAssertEqual(exact.clock, "09:32")
         XCTAssertEqual(exact.met ?? -1, 3.8, accuracy: 1e-9) // bucket 38 (09:30-09:45, midpoint 09:37.5)
 
-        let end = timeline.reading(atFraction: 1.0)
+        let end = pastTimeline.reading(atFraction: 1.0)
         XCTAssertEqual(end.clock, "23:00")
         XCTAssertEqual(end.met ?? -1, 9.2, accuracy: 1e-9) // bucket 92 (23:00-23:15, midpoint 23:07.5)
 
         // Clamping out-of-range and non-finite fractions.
-        XCTAssertEqual(timeline.reading(atFraction: -0.25), start)
-        XCTAssertEqual(timeline.reading(atFraction: 1.25), end)
-        XCTAssertEqual(timeline.reading(atFraction: .nan), start)
+        XCTAssertEqual(pastTimeline.reading(atFraction: -0.25), start)
+        XCTAssertEqual(pastTimeline.reading(atFraction: 1.25), end)
+        XCTAssertEqual(pastTimeline.reading(atFraction: .nan), start)
 
-        // Post-midnight wrap-around WITH next-day profile.
+        // Today (2026-12-27, nowHour == 16:05): before now has MET; past now returns clock only (nil MET).
+        var todaySummary = Summary(nights: [
+            NightRow(ymd: "2026-12-26", start: "23:00", end: "07:00", wake_ymd: "2026-12-27", in_bed_h: 8),
+        ])
+        todaySummary.activity_profile = ["2026-12-27": profileToday, "2026-12-28": profileNext]
+        let todayTimeline = todaySummary.wakingActivityTimeline(for: "2026-12-27", now: now, calendar: cal)
+        let beforeNow = todayTimeline.reading(atFraction: 0.5)
+        XCTAssertEqual(beforeNow.clock, "15:00")
+        XCTAssertEqual(beforeNow.met ?? -1, 6.0, accuracy: 1e-9)
+        let afterNow = todayTimeline.reading(atFraction: 1.0)
+        XCTAssertEqual(afterNow.clock, "23:00")
+        XCTAssertNil(afterNow.met)
+
+        // Post-midnight wrap-around WITH next-day profile (now is 2026-12-27 16:05, so nowHour == nil).
         let lateWithNext = Summary(nights: [
             NightRow(ymd: "2026-12-25", start: "01:00", end: "08:00", wake_ymd: "2026-12-25", in_bed_h: 7),
         ])
@@ -389,5 +405,19 @@ final class PersonalFeaturesTests: XCTestCase {
         let emptyMid = emptyTimeline.reading(atFraction: 0.5)
         XCTAssertEqual(emptyMid.clock, "15:00")
         XCTAssertNil(emptyMid.met)
+    }
+
+    @MainActor
+    func testNowClockDelayAndRefresh() {
+        let base = Date(timeIntervalSinceReferenceDate: 600_000_000) // exact minute boundary
+        XCTAssertEqual(NowClock.nextMinuteDelay(from: base), 60.05, accuracy: 1e-6)
+        XCTAssertEqual(NowClock.nextMinuteDelay(from: base.addingTimeInterval(30)), 30.05, accuracy: 1e-6)
+        XCTAssertEqual(NowClock.nextMinuteDelay(from: base.addingTimeInterval(59.99)), 0.06, accuracy: 1e-6)
+        XCTAssertEqual(NowClock.nextMinuteDelay(from: base.addingTimeInterval(0.05)), 60.00, accuracy: 1e-6)
+
+        let clock = NowClock(observeSystem: false)
+        let target = base.addingTimeInterval(1234)
+        clock.refresh(at: target, schedule: false)
+        XCTAssertEqual(clock.now, target)
     }
 }

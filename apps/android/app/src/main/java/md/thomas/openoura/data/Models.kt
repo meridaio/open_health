@@ -371,7 +371,7 @@ fun WakingActivityTimeline.readingAtFraction(fraction: Double): ActivityScrubRea
     val span = maxOf(1.0, endHour - startHour)
     val hour = startHour + f * span
     val clock = clockLabel(hour)
-    val met = if (points.isEmpty()) {
+    val met = if (points.isEmpty() || (nowHour != null && hour > nowHour + 1e-9)) {
         null
     } else {
         val bucket = points.zipWithNext { a, b -> b.hour - a.hour }

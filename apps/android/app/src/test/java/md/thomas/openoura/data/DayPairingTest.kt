@@ -185,31 +185,46 @@ class DayPairingTest {
         val profileToday = List(96) { it / 10.0 }
         val profileNext = List(96) { 10.0 + it }
 
-        val summary = Summary(
-            nights = listOf(night("2026-12-26", "23:00", "07:00", inBedH = 8.0)),
-            activityProfile = mapOf("2026-12-27" to profileToday, "2026-12-28" to profileNext),
+        // Past day (2026-12-26, nowHour == null): full waking day has recorded MET values.
+        val pastSummary = Summary(
+            nights = listOf(night("2026-12-25", "23:00", "07:00", inBedH = 8.0)),
+            activityProfile = mapOf("2026-12-26" to profileToday, "2026-12-27" to profileNext),
         )
-        val timeline = summary.wakingActivityTimeline("2026-12-27", nowDay, nowTime)
+        val pastTimeline = pastSummary.wakingActivityTimeline("2026-12-26", nowDay, nowTime)
+        assertNull(pastTimeline.nowHour)
 
-        val start = timeline.readingAtFraction(0.0)
+        val start = pastTimeline.readingAtFraction(0.0)
         assertEquals("07:00", start.clock)
         assertEquals(2.8, start.met!!, 1e-9)
 
-        val mid = timeline.readingAtFraction(0.5)
+        val mid = pastTimeline.readingAtFraction(0.5)
         assertEquals("15:00", mid.clock)
         assertEquals(6.0, mid.met!!, 1e-9)
 
-        val exact = timeline.readingAtFraction(2.53 / 16.0)
+        val exact = pastTimeline.readingAtFraction(2.53 / 16.0)
         assertEquals("09:32", exact.clock)
         assertEquals(3.8, exact.met!!, 1e-9)
 
-        val end = timeline.readingAtFraction(1.0)
+        val end = pastTimeline.readingAtFraction(1.0)
         assertEquals("23:00", end.clock)
         assertEquals(9.2, end.met!!, 1e-9)
 
-        assertEquals(start, timeline.readingAtFraction(-0.25))
-        assertEquals(end, timeline.readingAtFraction(1.25))
-        assertEquals(start, timeline.readingAtFraction(Double.NaN))
+        assertEquals(start, pastTimeline.readingAtFraction(-0.25))
+        assertEquals(end, pastTimeline.readingAtFraction(1.25))
+        assertEquals(start, pastTimeline.readingAtFraction(Double.NaN))
+
+        // Today (2026-12-27, nowHour == 16:05): before now has MET; past now returns clock only (null MET).
+        val todaySummary = Summary(
+            nights = listOf(night("2026-12-26", "23:00", "07:00", inBedH = 8.0)),
+            activityProfile = mapOf("2026-12-27" to profileToday, "2026-12-28" to profileNext),
+        )
+        val todayTimeline = todaySummary.wakingActivityTimeline("2026-12-27", nowDay, nowTime)
+        val beforeNow = todayTimeline.readingAtFraction(0.5)
+        assertEquals("15:00", beforeNow.clock)
+        assertEquals(6.0, beforeNow.met!!, 1e-9)
+        val afterNow = todayTimeline.readingAtFraction(1.0)
+        assertEquals("23:00", afterNow.clock)
+        assertNull(afterNow.met)
 
         val lateWithNext = Summary(
             nights = listOf(night("2026-12-25", "01:00", "08:00", inBedH = 7.0)),

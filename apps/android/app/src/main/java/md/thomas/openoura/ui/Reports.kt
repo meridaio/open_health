@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
@@ -344,7 +345,10 @@ fun MetProfile(timeline: WakingActivityTimeline, modifier: Modifier = Modifier) 
 
             drawHGrid(colors.rule)
 
-            if (pts.size >= 2) {
+            val clipX = timeline.nowHour?.let {
+                (size.width * ((it - timeline.startHour) / span)).toFloat().coerceAtLeast(0f)
+            }
+            if (pts.size >= 2 && (clipX == null || clipX > 0f)) {
                 val peak = max(pts.maxOf { it.met }, 1.0)
 
                 fun pt(i: Int) = Offset(
@@ -362,15 +366,14 @@ fun MetProfile(timeline: WakingActivityTimeline, modifier: Modifier = Modifier) 
                     lineTo(pt(0).x, size.height)
                     close()
                 }
-                drawPath(area, colors.chart.copy(alpha = 0.14f))
-                drawPath(line, colors.chart.copy(alpha = 0.9f), style = Stroke(1.3f, join = StrokeJoin.Round))
-            }
-
-            timeline.nowHour?.let { nowHour ->
-                if (size.width > 0f) {
-                    val rawX = (size.width * ((nowHour - timeline.startHour) / span)).toFloat()
-                    val x = rawX.coerceIn(0.5f, max(0.5f, size.width - 0.5f))
-                    drawLine(colors.good.copy(alpha = 0.55f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
+                if (clipX != null) {
+                    clipRect(left = -4f, top = -4f, right = clipX, bottom = size.height + 4f) {
+                        drawPath(area, colors.chart.copy(alpha = 0.14f))
+                        drawPath(line, colors.chart.copy(alpha = 0.9f), style = Stroke(1.3f, join = StrokeJoin.Round))
+                    }
+                } else {
+                    drawPath(area, colors.chart.copy(alpha = 0.14f))
+                    drawPath(line, colors.chart.copy(alpha = 0.9f), style = Stroke(1.3f, join = StrokeJoin.Round))
                 }
             }
 

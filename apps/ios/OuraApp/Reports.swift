@@ -1874,8 +1874,8 @@ struct ActivityReport: View {
         }
 
         Rule("movement across the day")
-        TimelineView(.everyMinute) { ctx in
-            MetProfile(timeline: s.wakingActivityTimeline(for: day, now: ctx.date))
+        LiveClock { now in
+            MetProfile(timeline: s.wakingActivityTimeline(for: day, now: now))
         }
 
         let bucketMin = prof.isEmpty ? 15.0 : 24.0 * 60.0 / Double(prof.count)
@@ -1955,7 +1955,8 @@ private struct MetProfile: View {
                             ctx.stroke(Path { $0.move(to: CGPoint(x: x, y: 0)); $0.addLine(to: CGPoint(x: x, y: size.height)) },
                                        with: .color(Obs.trace.opacity(0.2)), lineWidth: 0.5)
                         }
-                        if timeline.points.count > 1 {
+                        let clipX: CGFloat? = timeline.nowHour.map { max(0, x($0)) }
+                        if timeline.points.count > 1, (clipX ?? 1) > 0 {
                             let peak = max(1, timeline.points.map(\.met).max() ?? 1)
                             func pt(_ point: TimedActivityPoint) -> CGPoint {
                                 CGPoint(x: x(point.hour),
@@ -1967,13 +1968,12 @@ private struct MetProfile: View {
                             area.addLine(to: CGPoint(x: x(timeline.points.last!.hour), y: size.height))
                             area.addLine(to: CGPoint(x: x(timeline.points[0].hour), y: size.height))
                             area.closeSubpath()
-                            ctx.fill(area, with: .color(Obs.chart.opacity(0.14)))
-                            ctx.stroke(line, with: .color(Obs.chart), lineWidth: 1.3)
-                        }
-                        if let nowHour = timeline.nowHour, size.width > 0 {
-                            let nowX = min(max(0.5, x(nowHour)), max(0.5, size.width - 0.5))
-                            ctx.stroke(Path { $0.move(to: CGPoint(x: nowX, y: 0)); $0.addLine(to: CGPoint(x: nowX, y: size.height)) },
-                                       with: .color(Obs.good.opacity(0.55)), lineWidth: 1)
+                            var dataCtx = ctx
+                            if let clipX {
+                                dataCtx.clip(to: Path(CGRect(x: -2, y: -2, width: clipX + 2, height: size.height + 4)))
+                            }
+                            dataCtx.fill(area, with: .color(Obs.chart.opacity(0.14)))
+                            dataCtx.stroke(line, with: .color(Obs.chart), lineWidth: 1.3)
                         }
                     }
                     if let f = cursorF, plotW > 0 {
