@@ -129,7 +129,7 @@ recovery — which is why Oura's own app has no per-night HRV trend either.
 - **Advanced & debugging**: on-ring feature toggles (`/api/feature`) and the per-type
   event stream. Profile editing is native on iOS, including optional health
   import for height, weight, date of birth and biological sex, plus optional
-  export of recorded workouts, sleep stages, heart rate, HRV, resting HR, steps, calories,
+  export of sleep stages, heart rate, HRV, resting HR, steps, calories,
   and distance.
 - **DNA explorer** (`/dna`): reads genome `*.vcf.gz` files and scores single-SNP **traits**
   against the editable `dna/catalog.json`, plus **polygenic scores** — the illustrative
@@ -185,7 +185,8 @@ recovery — which is why Oura's own app has no per-night HRV trend either.
   weight for display only; everything stays stored in SI. The web dashboard
   still shows metric only.
 - **Recorded workouts**: GPS runs and open-water swims (`RunRecorder.swift`,
-  `WorkoutStore.swift`, `WorkoutsView.swift`), with ring metrics overlaid.
+  `WorkoutStore.swift`, `WorkoutsView.swift`), with ring metrics overlaid. They are not exported to
+  Apple Health.
 - **Home server backup**: encrypted backup to `crates/oura-backup-server`
   (`BackupManager.swift`, `BackupSettingsView.swift`).
 
