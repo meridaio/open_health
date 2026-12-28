@@ -1,27 +1,23 @@
-# Three clients, one core — keep them in sync
+# Two clients, one core — keep them in sync
 
-open_oura has **three user-facing clients that render the same health data**. When you
-add or change a feature, you almost always have to touch **all of them**. This is the map.
+open_oura has **two user-facing clients that render the same health data**. When you
+add or change a feature, you almost always have to touch **both**. This is the map.
+(There is no Android client; don't mirror changes for one.)
 
-| | Web dashboard | Native iOS app | Native Android app |
-| --- | --- | --- | --- |
-| Where | `dashboard/web/` (vanilla HTML/CSS/JS) served by `crates/oura-cli/src/dashboard.rs` | `apps/ios/OuraApp/` (SwiftUI) on `crates/oura-core` (UniFFI) | `apps/android/app/` (Jetpack Compose) on `crates/oura-core` (UniFFI) |
-| Entry | `oura dashboard` → `http://127.0.0.1:8090` | `apps/ios/OuraApp/build_run.sh` (model-free) / `build_run_torch.sh` (on-device models) | `./gradlew :app:assembleLiteDebug` (model-free) / `assembleFullDebug` (on-device models) |
-| Render code | `app.js`, `styles.css`, `index.html` | `OuraApp.swift`, `Theme.swift` | `ui/RootScreen.kt`, `ui/Theme.kt` |
-| Models run via | Python torch runners (`tools/run_*_model.py`) | on-device `.ptl` (`TorchBridge.{h,mm}` + `SleepStaging`/`CvaModel`/`ActivityModel.swift`) | on-device `.ptl` (`cpp/torch_bridge.cpp` JNI + `models/{SleepStaging,CvaModel,ActivityModel,IllnessModel}.kt`) |
-
-The two native clients are near-identical by construction: they consume the **same**
-`crates/oura-core` UniFFI surface, differing only in the bindings language
-(`--language swift` vs `--language kotlin` from the same `uniffi-bindgen` binary) and in
-the platform layers — BLE transport, UI toolkit, torch bridge, and health export.
+| | Web dashboard | Native iOS app |
+| --- | --- | --- |
+| Where | `dashboard/web/` (vanilla HTML/CSS/JS) served by `crates/oura-cli/src/dashboard.rs` | `apps/ios/OuraApp/` (SwiftUI) on `crates/oura-core` (UniFFI) |
+| Entry | `oura dashboard` → `http://127.0.0.1:8090` | `apps/ios/OuraApp/build_run.sh` (model-free) / `build_run_torch.sh` (on-device models) |
+| Render code | `app.js`, `styles.css`, `index.html` | `OuraApp.swift`, `Theme.swift` |
+| Models run via | Python torch runners (`tools/run_*_model.py`) | on-device `.ptl` (`TorchBridge.{h,mm}` + `SleepStaging`/`CvaModel`/`ActivityModel.swift`) |
 
 ## The one shared brain: `crates/oura-summary`
 
-`oura_summary::build_summary()` computes **the summary JSON all three clients render** —
+`oura_summary::build_summary()` computes **the summary JSON both clients render** —
 vitals, per-night stats, the digest, the MET activity profile, steps/kcal, device health. The
-web calls it in `dashboard.rs`; iOS and Android call it through `oura-core`'s `summary_json()`
-FFI. The models are injected via the `ModelRunner` trait (web: `PythonRunner`; iOS and
-Android: `NoModelRunner` + their own on-device torch code).
+web calls it in `dashboard.rs`; iOS calls it through `oura-core`'s `summary_json()`
+FFI. The models are injected via the `ModelRunner` trait (web: `PythonRunner`; iOS:
+`NoModelRunner` + its own on-device torch code).
 
 The non-model math is the **ported ecore ground truth** from `crates/oura-analysis`
 (`ported::{spo2, temperature, metabolic, baseline}`): SpO₂ calibration, nightly skin
@@ -31,38 +27,36 @@ metric there once and both clients receive it in the JSON.
 
 **So the rule of thumb:**
 
-- **A new computed metric / field** → add it once in `oura-summary` (`build_summary`). Every
-  client receives it in the JSON. Then render it in **`app.js`, `OuraApp.swift` and
-  `RootScreen.kt`**.
-- **A new visualization / UI** (no new data) → do it in **all three**.
-- **A new model** → wire **every** runner: a `tools/run_*_model.py` (used by `PythonRunner`),
-  an `oura_*` function in `TorchBridge.mm` + a Swift `*Model.swift`, and the matching JNI
-  entry in `cpp/torch_bridge.cpp` + a Kotlin `models/*.kt` — each building the same input
-  tensors and folding the result into the summary.
+- **A new computed metric / field** → add it once in `oura-summary` (`build_summary`). Both
+  clients receive it in the JSON. Then render it in **`app.js` and `OuraApp.swift`**.
+- **A new visualization / UI** (no new data) → do it in **both**.
+- **A new model** → wire **both** runners: a `tools/run_*_model.py` (used by `PythonRunner`)
+  and an `oura_*` function in `TorchBridge.mm` + a Swift `*Model.swift` — each building the
+  same input tensors and folding the result into the summary.
 
 ## Feature ↔ feature correspondence
 
-| Feature | Web (`app.js`) | iOS (`OuraApp.swift`) | Android (`ui/`) | Data (JSON key) | Model |
-| --- | --- | --- | --- | --- | --- |
-| Digest headline | `load()` digest | `RootView` digest | `RootScreen` digest | `digest` | — |
-| Vitals (HRV/RHR/temp/SpO₂) | `renderTiles` / `VitalCell`-like | `VitalCell` | `VitalCell` (Atoms.kt) | `vitals`, `nights[]` | — |
-| **Unified day (night + activity)** | `renderDay`, `dayCard` | `TodayCard` | `TodayCard` | `nights[]`, `activity*` | — |
-| **Full-page sleep report** (polysomnograph + clinical metrics + interpretation) | `openDayPage`→`sleepReport`, `polysomnograph`, `hypnoSvg` | `DayReportView`→`SleepReport`, `Polysomnograph` (Reports.swift) | `DayReportScreen`→`SleepReport`, `Polysomnograph` (Reports.kt) | `nights[].{stages_full,series,metrics}` | SleepNet |
-| **Sleep debt** (14-day card + cumulative debt / total sleep detail) | `renderSleepDebt`→`openSleepDebt` | `SleepDebtCard`→`SleepDebtDetail` | `SleepDebtCard`→`SleepDebtDetail` | `sleep_debt`, grouped by wake date including naps | SleepNet |
-| **Full-page activity report** (24h MET profile + intensity metrics) | `openDayPage`→`activityReport`, `metProfileSvg` | `DayReportView`→`ActivityReport`, `MetProfile` (Reports.swift) | `DayReportScreen`→`ActivityReport`, `MetProfile` (Reports.kt) | `activity_profile`, `activity_daily`, `activity` | AAD |
-| Stage breakdown | `stageBar` | `StageBreakdown` | `StageBar` (Charts.kt) | `nights[].{deep,light,rem,wake}_pct` | SleepNet |
-| **Autonomic recovery by stage** (mean HR/HRV in deep/light/REM) | `sleepReport` autonomic grid | `SleepReport` `autonomicGrid` | `SleepReport` autonomic grid | `nights[].autonomic` | SleepNet (needs hypnogram) |
-| **Cardiovascular age** | `renderCardio` | Cardio section | Cardio section | `cardio` | CVA (web: Python · native: `CvaModel`) |
-| **VO₂max estimate** | `renderCardio` | Fitness section | Fitness section | `fitness.vo2max` | — (Jackson, model-free) |
-| Movement ridge | `ridgeSvg` | `MovementRidge` | `MovementRidge` (Charts.kt) | `activity_profile` | — (MET, model-free) |
-| **Activity sessions / workouts** | `openActDetail` (session) | workouts section | workouts section | `activity` | AAD (web: Python · native: `ActivityModel`) |
-| Steps / active calories / **distance** | activity report stats | activity day stats | activity day stats | `activity_daily` (incl. `distance_m`) | — |
-| Previous days browser | `openDaysBrowser` → `openDayPage` | `AllDaysView` → `DayDetailView` | `AllDaysScreen` → `DayReportScreen` | day keys | — |
-| Device & data health | `renderDevice` | device section | device section | `device`, `streams` | — |
+| Feature | Web (`app.js`) | iOS (`OuraApp.swift`) | Data (JSON key) | Model |
+| --- | --- | --- | --- | --- |
+| Digest headline | `load()` digest | `RootView` digest | `digest` | — |
+| Vitals (HRV/RHR/temp/SpO₂) | `renderTiles` / `VitalCell`-like | `VitalCell` | `vitals`, `nights[]` | — |
+| **Unified day (night + activity)** | `renderDay`, `dayCard` | `TodayCard` | `nights[]`, `activity*` | — |
+| **Full-page sleep report** (polysomnograph + clinical metrics + interpretation) | `openDayPage`→`sleepReport`, `polysomnograph`, `hypnoSvg` | `DayReportView`→`SleepReport`, `Polysomnograph` (Reports.swift) | `nights[].{stages_full,series,metrics}` | SleepNet |
+| **Sleep debt** (14-day card + cumulative debt / total sleep detail) | `renderSleepDebt`→`openSleepDebt` | `SleepDebtCard`→`SleepDebtDetail` | `sleep_debt`, grouped by wake date including naps | SleepNet |
+| **Full-page activity report** (24h MET profile + intensity metrics) | `openDayPage`→`activityReport`, `metProfileSvg` | `DayReportView`→`ActivityReport`, `MetProfile` (Reports.swift) | `activity_profile`, `activity_daily`, `activity` | AAD |
+| Stage breakdown | `stageBar` | `StageBreakdown` | `nights[].{deep,light,rem,wake}_pct` | SleepNet |
+| **Autonomic recovery by stage** (mean HR/HRV in deep/light/REM) | `sleepReport` autonomic grid | `SleepReport` `autonomicGrid` | `nights[].autonomic` | SleepNet (needs hypnogram) |
+| **Cardiovascular age** | `renderCardio` | Cardio section | `cardio` | CVA (web: Python · iOS: `CvaModel`) |
+| **VO₂max estimate** | `renderCardio` | Fitness section | `fitness.vo2max` | — (Jackson, model-free) |
+| Movement ridge | `ridgeSvg` | `MovementRidge` | `activity_profile` | — (MET, model-free) |
+| **Activity sessions / workouts** | `openActDetail` (session) | workouts section | `activity` | AAD (web: Python · iOS: `ActivityModel`) |
+| Steps / active calories / **distance** | activity report stats | activity day stats | `activity_daily` (incl. `distance_m`) | — |
+| Previous days browser | `openDaysBrowser` → `openDayPage` | `AllDaysView` → `DayDetailView` | day keys | — |
+| Device & data health | `renderDevice` | device section | `device`, `streams` | — |
 
 ## The day is one unit — pair night + activity by *wake date*
 
-All three clients render **one "day" = last night's sleep + that day's activity**, drillable
+Both clients render **one "day" = last night's sleep + that day's activity**, drillable
 into either half and browsable back through previous days. The hero on each home screen is
 the most recent day; "show all N days" (web: `openDaysBrowser`; iOS: `AllDaysView`) opens
 the rest, each as a combined night+activity detail.
@@ -71,48 +65,38 @@ The **pairing rule matters and must stay identical across clients**: nights are 
 their **onset** date (the evening you went to bed), so an overnight sleep that crosses
 midnight belongs to the *next* day's morning. A day `D` pairs with the sleep you *woke from*
 on the morning of `D` — the night whose **wake date** is `D`, not whose onset date is `D`.
-This lives in `wakeYmd()` (web `app.js`), `Summary.wakeYmd` (iOS `Models.swift`) and
-`Summary.wakeYmd` (Android `data/Models.kt`); keep the three in lockstep — the Android side has
-JVM tests for it in `app/src/test/.../DayPairingTest.kt`. `nightForDay`/`night(forDay:)` pick the
-longest in-bed night for a morning so a nap doesn't shadow the real sleep.
+This lives in `wakeYmd()` (web `app.js`) and `Summary.wakeYmd` (iOS `Models.swift`); keep the
+two in lockstep. `nightForDay`/`night(forDay:)` pick the longest in-bed night for a morning so
+a nap doesn't shadow the real sleep.
 
 ## Where the clients diverge
 
-- **Home layout**: same day-unit model everywhere, but the two native clients use thomas.md
-  Quiet Ink (warm paper, hairlines, serif titles) while the web still uses its own teal/card
-  theme. Match *data/features*, not pixel-for-pixel layout. iOS pushes detail views on a `NavigationStack` (with swipe-to-go-back, keeping forms and sync as sheets), Android
-  as bottom sheets / full-screen destinations, the web as stacked `<dialog>`s. Android
-  substitutes the platform serif and monospace families for New York and SF Mono, which do not
-  exist there.
-- **BLE sync**: both native clients sync **natively** — `RingSync.swift` (CoreBluetooth
-  `BLETransport`) and `ble/SyncEngine.kt` (`BluetoothGatt` `BleTransport`, wrapped by a
-  WorkManager `RingSyncWorker`) drive the Rust `RingSession` FFI (`oura-core`) to
-  authenticate + drain into a writable DB. The web
-  dashboard has **no** BLE; it reads a DB produced by the desktop `oura sync`. All of them
+- **Home layout**: same day-unit model everywhere, but iOS uses thomas.md Quiet Ink (warm
+  paper, hairlines, serif titles) while the web still uses its own teal/card theme. Match
+  *data/features*, not pixel-for-pixel layout. iOS pushes detail views on a `NavigationStack`
+  (with swipe-to-go-back, keeping forms and sync as sheets), the web uses stacked `<dialog>`s.
+- **Chart scrubbers**: web has a hover crosshair; iOS uses touch scrubbers on both the sleep
+  (`Polysomnograph`) and activity (`MetProfile`) charts — same idea, adapted to the input.
+- **BLE sync**: iOS syncs **natively** — `RingSync.swift` (CoreBluetooth `BLETransport`)
+  drives the Rust `RingSession` FFI (`oura-core`) to authenticate + drain into a writable DB.
+  The web dashboard has **no** BLE; it reads a DB produced by the desktop `oura sync`. Both
   ultimately run the SAME `oura-link` `OuraClient<T: Transport>` over a different transport
-  (btleplug on desktop, CoreBluetooth-over-FFI on iOS, BluetoothGatt-over-FFI on Android).
+  (btleplug on desktop, CoreBluetooth-over-FFI on iOS).
   Ring 5 history payloads are coalesced into 32 KB chunks before crossing UniFFI;
   control/summary frames stay immediate, and diagnostics log only the aggregate frame/byte
-  count rather than raw sensor payloads. That coalescing lives in the *client*, not in Rust,
-  so `isHistoryPayload` exists in both Swift and Kotlin and must stay identical.
+  count rather than raw sensor payloads. That coalescing lives in the *client*
+  (`isHistoryPayload` in Swift), not in Rust.
+- **Background sync**: iOS has no unrestricted background CPU and no scheduled sync — it only
+  syncs on `.onAppear` / `scenePhase == .active`, with `IdleTimerLock` keeping the foreground
+  app awake mid-drain.
 
-  Two structural differences on Android, neither optional: a `BluetoothGatt` permits exactly
-  ONE outstanding operation, and enabling notifications requires writing the CCCD descriptor
-  by hand rather than a single `setNotifyValue`. The four subscriptions are therefore queued
-  strictly sequentially, preserving the invariant that the connect does not resolve — and so
-  Rust does not start syncing — until every one is confirmed. Android also asks for a large
-  MTU explicitly (`requestMtu(517)`), which CoreBluetooth negotiates on its own.
-
-## Sleep metrics: three code paths, one algorithm — keep them in sync
+## Sleep metrics: two code paths, one algorithm — keep them in sync
 
 The clinical sleep metrics (onset/REM latency, WASO, awakenings, cycles, fragmentation) and
-sleep debt are computed **three times** and must stay identical: in Rust (`oura-summary`
+sleep debt are computed **twice** and must stay identical: in Rust (`oura-summary`
 `sleep_metrics` / `smooth_stages` / `count_bouts` / `count_periods` + `sleep_debt_summary`)
-for the web, in Swift (`Reports.swift` `Sleep.metrics` / `Sleep.smooth` +
-`Summary.stagedSleepDebt`) for iOS, and in Kotlin (`data/Sleep.kt` `Sleep.metrics` /
-`Sleep.smooth` / `Sleep.bouts` / `Sleep.periods` + `Summary.stagedSleepDebt`) for Android.
-The Kotlin copy is the one with unit tests (`SleepMetricsTest`, `SleepDebtTest`) — they run
-headlessly, so they are the cheapest place to pin a definition before changing it anywhere. Sleep debt groups every sleep session by wake-date,
+for the web, and in Swift (`Reports.swift` `Sleep.metrics` / `Sleep.smooth` +
+`Summary.stagedSleepDebt`) for iOS. Sleep debt groups every sleep session by wake-date,
 including naps in that day's total, then evaluates 14 calendar days with at least five
 valid days; this matches the decompiled Android input and UI. The nightly **sleep need**
 is personalized like Oura's (`SleepDebtInput.longTermSleepTimeAvgSeconds` ← the long-term
@@ -120,95 +104,31 @@ is personalized like Oura's (`SleepDebtInput.longTermSleepTimeAvgSeconds` ← th
 previous 90 days, IQR-outlier-filtered, clamped to 7–9 h, rounded to 15 min, causal (a
 night never sets its own need), with an 8 h fallback below 14 valid history days — see
 Rust `sleep_need_s` and its Swift mirror `needS(on:)` in `stagedSleepDebt`. The web reads it from the
-summary JSON; iOS and Android recompute from the
-**on-device** SleepNet hypnogram (`NightRow.stages`), because both run `build_summary` with
+summary JSON; iOS recomputes from the
+**on-device** SleepNet hypnogram (`NightRow.stages`), because it runs `build_summary` with
 `NoModelRunner` (no server-side staging), so the FFI `stages_full`/`metrics` are empty there.
 The raw signal series (`nights[].series`) DO come from the FFI everywhere. If you change the
-smoothing window or a metric definition, change **all three** implementations.
+smoothing window or a metric definition, change **both** implementations.
 
 **Autonomic-by-stage** (mean HR/HRV per sleep stage) is the same story: Rust
-`autonomic_by_stage` fills `nights[].autonomic` for the web; iOS and Android recompute
-(`Sleep.autonomic` in Swift and Kotlin) from their on-device hypnogram since that FFI field is
+`autonomic_by_stage` fills `nights[].autonomic` for the web; iOS recomputes
+(`Sleep.autonomic` in Swift) from its on-device hypnogram since that FFI field is
 null under `NoModelRunner`. One deliberate difference: the web maps each HRV/HR sample to a
-stage by its **true timestamp** (`hrv_event` gives `interval_min`-spaced samples), while the
-native clients only have the even-spread downsampled `series`, so they align by **index
+stage by its **true timestamp** (`hrv_event` gives `interval_min`-spaced samples), while
+iOS only has the even-spread downsampled `series`, so it aligns by **index
 fraction** — the two can differ by a hair. We expose per-stage means (esp. deep-sleep HRV) rather than an overnight HRV "slope":
 nocturnal HRV is stage-driven (deep ↑, REM ↓), so a slope tracks stage order, not recovery —
 which is why Oura's own app has no per-night HRV trend either.
 
 ## Known gaps
 
-### Web-only, not on the native clients
+### Web-only, not on iOS
 
 - **Advanced & debugging**: on-ring feature toggles (`/api/feature`) and the per-type
-  event stream. Profile editing is native on iOS and Android, including optional health
-  import for height and weight (plus date of birth and biological sex on iOS), plus optional
+  event stream. Profile editing is native on iOS, including optional health
+  import for height, weight, date of birth and biological sex, plus optional
   export of workouts (add/remove as detections change), sleep stages, heart rate, HRV,
   resting HR, steps, calories, and distance.
-
-### iOS-only, not yet on web or Android
-
-- **Metric / imperial units setting**: the iOS profile sheet has a global Units picker
-  (`UnitSystem` in `Theme.swift`, stored under the `unitSystem` user default, defaulting to the device
-  region). It converts distance, pace, run splits, elevation, open-water swims, skin
-  temperature (and the illness temperature deviation, as a scaled difference), height and
-  weight for display only; everything stays stored in SI. The web dashboard and Android
-  still show metric only. (Personal runs/swims themselves are iOS-only.)
-
-### Android-specific divergences (deliberate, not bugs)
-
-- **Typography**: iOS uses New York (system serif) and SF Mono. Neither exists on Android, so
-  `ui/Theme.kt` takes the platform's `FontFamily.Serif` / `FontFamily.Monospace`. The palette
-  hex values are shared verbatim with `Theme.swift`; only the type families differ.
-- **HRV is written as RMSSD, not SDNN**: HealthKit has
-  `heartRateVariabilitySDNN`; Health Connect only offers
-  `HeartRateVariabilityRmssdRecord`. The `rmssd()` function already exported by `oura-core`
-  is what feeds it, so the number is honest rather than a relabelled SDNN.
-- **Partial profile import**: Health Connect has no date-of-birth or biological-sex record,
-  so the Android importer can prefill only height and weight. Age and sex stay manual entry.
-  `HealthProfileImporter` on iOS reads all four.
-- **Sample de-duplication** uses Health Connect's `Metadata.clientRecordId` /
-  `clientRecordVersion` instead of `HKMetadataKeySyncIdentifier` / `SyncVersion`. Same
-  semantics — an upsert keyed by our own id — different spelling.
-
-### The on-device model runtime
-
-Both native clients build **LibTorch 2.9.0 with the lite interpreter from source** —
-`apps/ios/spike/build_libtorch_ios.sh` and `apps/android/spike/build_libtorch_android.sh`.
-Android does *not* use the published `org.pytorch:pytorch_android_lite`: the last Maven
-release is 1.13.1 (2022), while `tools/export_mobile.py` exports against torch 2.9, and these
-models are full TorchScript pipelines with preprocessing and data-dependent control flow baked
-into the graph — exactly the things whose operator versions move. Building the same runtime is
-what makes the two clients bit-exact on the same `.ptl` files rather than approximately equal.
-
-Both runtimes and the `.ptl` files are gitignored local artifacts, so a fresh checkout builds
-only the model-free flavor. On Android that flavor is `lite`; a `full` build without LibTorch
-still compiles and runs, reporting the missing library as a model error rather than crashing.
-
-Building LibTorch for Android off an x86_64 host needs a shim NDK, because CMake's Android
-support neither finds the NDK's unified sysroot on such a host nor accepts a compiler
-override. `apps/android/README.md` documents the whole arrangement; the part worth knowing
-here is that the clang resource directory must be a *merge* of the host compiler's headers
-and the NDK's runtime libraries — Google's clang is a fork whose `arm_neon.h` calls builtins
-upstream clang lacks, while a distro clang ships no compiler-rt or libunwind for Android.
-
-### Where Android does better than iOS
-
-- **Background sync**: iOS has no unrestricted background CPU and no scheduled sync — it only
-  syncs on `.onAppear` / `scenePhase == .active`, with `IdleTimerLock` keeping the foreground
-  app awake mid-drain. Android runs an **autonomous scheduled sync**: a WorkManager
-  `PeriodicWorkRequest` fires `RingSyncWorker` every **6 hours** (`ble/SyncScheduler.kt`), on a
-  `connectedDevice` foreground service showing an ongoing notification, holding the real
-  reference-counted `PARTIAL_WAKE_LOCK` (`ble/WakeLockOwner.kt`, same `"ring-sync"` /
-  `"pair-screen"` / `"models"` owner keys). The scheduled run retries an unreachable ring with
-  exponential backoff (5 s → 40 s, capped at 1 min, 5 attempts). App-start and the manual Sync
-  button enqueue the **same** worker (`ble/SyncEngine.kt` is the shared headless engine); a
-  process-wide lock plus WorkManager `KEEP` means only one sync runs at a time. The UI observes
-  `WorkInfo` rather than in-process state.
-- **Crash forensics**: iOS infers a low-memory kill from a leftover session log and subscribes
-  to MetricKit. Android reads `ActivityManager.getHistoricalProcessExitReasons`, which reports
-  the reason (LOW_MEMORY / ANR / native crash) directly.
-- **Chart scrubbers**: web has a hover crosshair; iOS and Android use touch scrubbers on both the sleep (`Polysomnograph`) and activity (`MetProfile`) charts — same idea, adapted to the input.
 - **DNA explorer** (`/dna`): reads genome `*.vcf.gz` files and scores single-SNP **traits**
   against the editable `dna/catalog.json`, plus **polygenic scores** — the illustrative
   built-ins in the catalog *and* real [PGS Catalog](https://www.pgscatalog.org/) scoring
@@ -256,6 +176,22 @@ upstream clang lacks, while a distro clang ships no compiler-rt or libunwind for
   with ring data, does not go through `oura-summary`, and is not mirrored on iOS. When
   extraction is built, `blood.rs`'s marker model is the reusable brain.
 
+### iOS-only, not yet on web
+
+- **Metric / imperial units setting**: the iOS profile sheet has a global Units picker
+  (`UnitSystem` in `Theme.swift`, stored under the `unitSystem` user default, defaulting to the device
+  region). It converts distance, pace, run splits, elevation, open-water swims, skin
+  temperature (and the illness temperature deviation, as a scaled difference), height and
+  weight for display only; everything stays stored in SI. The web dashboard
+  still shows metric only. (Personal runs/swims themselves are iOS-only.)
+
+### The on-device model runtime
+
+iOS builds **LibTorch 2.9.0 with the lite interpreter from source** —
+`apps/ios/spike/build_libtorch_ios.sh` — to match the torch 2.9 that `tools/export_mobile.py`
+exports against. The runtime and the `.ptl` files are gitignored local artifacts, so a fresh
+checkout builds only the model-free flavor.
+
 When you close one of these gaps, update this section.
 
 ## Ring clock resets → epoch-aware time mapping (all three code paths)
@@ -276,8 +212,6 @@ lives in **three places that must stay in sync**:
 - `apps/ios/OuraApp/EventStore.swift` (`epochs` / `unixSeconds`) used by
   `ActivityModel.swift` and `SleepStaging.swift` — the **iOS** on-device model times.
   iOS must be rebuilt to pick this up.
-- `apps/android/app/src/main/java/md/thomas/openoura/data/EventStore.kt` (`RingClock`) — the
-  **Android** on-device model times, a direct port of the Swift one.
 
 ## Premature sleep ends → evidence-based model windows
 
@@ -329,13 +263,12 @@ the surrounding valid events and terminal summary.
 ## Notes from the decompiled official Android client
 
 These are observations about **Oura's own** Android app, kept because they explain why the
-shared code behaves the way it does. Not to be confused with `apps/android/`, which is ours.
+shared code behaves the way it does.
 
 The official client uses SweetBlue's reference-counted `PARTIAL_WAKE_LOCK` during BLE work.
 iOS has no equivalent unrestricted CPU wake lock, so `IdleTimerLock` keeps the foreground app
 awake with the same reference-count ownership semantics and reasserts the idle-timer flag
-after lifecycle transitions. Our Android client can and does hold the real lock — see
-`ble/WakeLockOwner.kt`.
+after lifecycle transitions.
 
 Its legacy NSSA path passes the ring's `BedtimePeriodValue` directly to the
 sleep-stage handler. Its newer feature-gated stateless bedtime detector instead skips
