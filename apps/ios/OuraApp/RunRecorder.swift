@@ -1,7 +1,8 @@
 import Foundation
 import CoreLocation
 
-/// Live GPS run recorder using CoreLocation. Keeps everything on-device; after
+/// Live run recorder: GPS outdoors via CoreLocation, or a plain timer for indoor
+/// (treadmill) runs, which never touch location. Keeps everything on-device; after
 /// finishing, the saved run is written into `oura.db` and automatically overlaid with
 /// ring HR/MET streams as soon as your Gen 4 ring syncs.
 final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
@@ -26,6 +27,8 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published private(set) var splits: [Split] = []
     @Published private(set) var authorizationStatus: CLAuthorizationStatus
     @Published private(set) var locationError: String?
+    /// True while the current run is an indoor one, recorded without GPS.
+    @Published private(set) var isIndoor = false
 
     private let manager = CLLocationManager()
     private var timer: Timer?
@@ -40,8 +43,24 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// Split length for the current run (1 km or 1 mi), latched by `start(splitMeters:)`.
     private var activeSplitMeters: Double = 1000.0
     private var recentWindow: [(ts: Double, cumDist: Double)] = []
+    private let defaults: UserDefaults
 
-    override init() {
+    /// Without location updates iOS suspends the app when the screen locks and may end
+    /// it, so an indoor run's clock is saved and picked up by `restoreIndoorRun()`.
+    private struct IndoorSnapshot: Codable {
+        var startedAt: Date
+        var activeSegmentStart: Date?
+        var lastPausedAt: Date?
+        var accumulatedActiveSeconds: Double
+    }
+    private static let indoorSnapshotKey = "openoura.indoorRunInProgress"
+
+    static func hasIndoorRunInProgress(defaults: UserDefaults = .standard) -> Bool {
+        defaults.data(forKey: indoorSnapshotKey) != nil
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         self.authorizationStatus = manager.authorizationStatus
         super.init()
         manager.delegate = self
@@ -61,11 +80,13 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     /// `splitMeters` is the split length (1 km or 1 mi, per the app's unit system);
-    /// clamped to at least 1 m so the split loop always advances.
-    func start(splitMeters: Double = 1000.0) {
+    /// clamped to at least 1 m so the split loop always advances. An `indoor` run only
+    /// keeps time: location is neither requested nor started.
+    func start(splitMeters: Double = 1000.0, indoor: Bool = false) {
         guard state == .idle else { return }
+        isIndoor = indoor
         locationError = nil
-        if authorizationStatus == .notDetermined {
+        if !indoor, authorizationStatus == .notDetermined {
             manager.requestWhenInUseAuthorization()
         }
         startedAt = Date()
@@ -86,10 +107,10 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         recentWindow = []
         state = .running
 
-        configureBackgroundUpdates(enabled: true)
-        manager.startUpdatingLocation()
+        startLocationUpdates()
         startTimer()
-        dlog("workout", "run recorder started")
+        saveIndoorSnapshot()
+        dlog("workout", "run recorder started indoor=\(indoor)")
     }
 
     func pause() {
@@ -107,6 +128,7 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         manager.stopUpdatingLocation()
         configureBackgroundUpdates(enabled: false)
         stopTimer()
+        saveIndoorSnapshot()
     }
 
     func resume() {
@@ -114,15 +136,43 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         activeSegmentStart = Date()
         lastPausedAt = nil
         state = .running
-        configureBackgroundUpdates(enabled: true)
-        manager.startUpdatingLocation()
+        startLocationUpdates()
         startTimer()
+        saveIndoorSnapshot()
+    }
+
+    /// Pick up an indoor run that was in progress when the app was closed. The clock
+    /// includes the time the app was closed, unless the run was paused.
+    func restoreIndoorRun() {
+        guard state == .idle,
+              let data = defaults.data(forKey: Self.indoorSnapshotKey) else { return }
+        guard let saved = try? JSONDecoder().decode(IndoorSnapshot.self, from: data) else {
+            defaults.removeObject(forKey: Self.indoorSnapshotKey)
+            return
+        }
+        isIndoor = true
+        locationError = nil
+        startedAt = saved.startedAt
+        activeSegmentStart = saved.activeSegmentStart
+        lastPausedAt = saved.lastPausedAt
+        accumulatedActiveSeconds = saved.accumulatedActiveSeconds
+        elapsedSeconds = saved.accumulatedActiveSeconds
+        if let seg = saved.activeSegmentStart {
+            elapsedSeconds += Date().timeIntervalSince(seg)
+            state = .running
+            startTimer()
+        } else {
+            state = .paused
+        }
+        dlog("workout", "restored indoor run elapsed=\(Int(elapsedSeconds))s")
     }
 
     func discard() {
         stopTimer()
         manager.stopUpdatingLocation()
         configureBackgroundUpdates(enabled: false)
+        if isIndoor { defaults.removeObject(forKey: Self.indoorSnapshotKey) }
+        isIndoor = false
         state = .idle
         startedAt = nil
         activeSegmentStart = nil
@@ -139,8 +189,27 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         recentWindow = []
     }
 
+    /// Read a typed treadmill distance, in the app's unit, as meters. Blank means the
+    /// distance wasn't given (nil); anything but a positive number throws.
+    static func indoorDistanceMeters(from entry: String, units: UnitSystem) throws -> Double? {
+        let text = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        // Decimal pads type a comma in many regions.
+        guard let value = Double(text.replacingOccurrences(of: ",", with: ".")),
+              value.isFinite, value > 0 else { throw DistanceEntryError() }
+        return value * units.metersPerDistanceUnit
+    }
+
+    struct DistanceEntryError: LocalizedError {
+        var errorDescription: String? {
+            "Enter the distance as a number, such as 5.2, or leave it blank."
+        }
+    }
+
+    /// `indoorDistanceMeters` is the treadmill's own reading; it's ignored for GPS runs.
     @discardableResult
-    func finish(notes: String? = nil, store: WorkoutStore = .shared) throws -> PersonalWorkout {
+    func finish(notes: String? = nil, indoorDistanceMeters: Double? = nil,
+                store: WorkoutStore = .shared) throws -> PersonalWorkout {
         // Transition cleanly into `.paused` first so elapsed time is frozen ONCE and
         // activeSegmentStart is cleared. If `store.save` throws, the UI honestly shows
         // the run as paused (matching stopped GPS/timer) and retrying `finish` never
@@ -153,25 +222,44 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         let frozenDuration = max(accumulatedActiveSeconds, 1)
         let start = startedAt ?? end.addingTimeInterval(-frozenDuration)
         let recordedPoints = points
+        let distance = isIndoor ? (indoorDistanceMeters ?? 0) : distanceMeters
         let workout = PersonalWorkout(
             id: UUID().uuidString,
             sport: .run,
             startUnix: start.timeIntervalSince1970,
             endUnix: end.timeIntervalSince1970,
             durationSeconds: frozenDuration,
-            distanceMeters: distanceMeters > 0 ? distanceMeters : nil,
+            distanceMeters: distance > 0 ? distance : nil,
             elevationGainMeters: elevationGainMeters > 0 ? elevationGainMeters : nil,
             poolLengthMeters: nil,
             laps: nil,
             stroke: nil,
             notes: notes?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
-            createdUnix: end.timeIntervalSince1970
+            createdUnix: end.timeIntervalSince1970,
+            indoor: isIndoor
         )
 
         try store.save(workout, points: recordedPoints)
-        dlog("workout", "saved run distance=\(Int(distanceMeters))m duration=\(Int(frozenDuration))s pts=\(recordedPoints.count)")
+        dlog("workout", "saved run indoor=\(isIndoor) distance=\(Int(distance))m duration=\(Int(frozenDuration))s pts=\(recordedPoints.count)")
         discard()
         return workout
+    }
+
+    private func saveIndoorSnapshot() {
+        guard isIndoor, let startedAt else { return }
+        let snapshot = IndoorSnapshot(
+            startedAt: startedAt,
+            activeSegmentStart: activeSegmentStart,
+            lastPausedAt: lastPausedAt,
+            accumulatedActiveSeconds: accumulatedActiveSeconds
+        )
+        defaults.set(try? JSONEncoder().encode(snapshot), forKey: Self.indoorSnapshotKey)
+    }
+
+    private func startLocationUpdates() {
+        guard !isIndoor else { return }
+        configureBackgroundUpdates(enabled: true)
+        manager.startUpdatingLocation()
     }
 
     private func configureBackgroundUpdates(enabled: Bool) {
@@ -226,7 +314,7 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// Process a single GPS fix while running. Internal so unit tests can feed
     /// deterministic `CLLocation` sequences and verify pace/split math directly.
     func ingestLocation(_ loc: CLLocation, now: Date = Date()) {
-        guard state == .running else { return }
+        guard state == .running, !isIndoor else { return }
         // Reject stale or low-accuracy readings.
         guard loc.horizontalAccuracy >= 0, loc.horizontalAccuracy <= 35 else { return }
         guard abs(loc.timestamp.timeIntervalSince(now)) < 15 else { return }

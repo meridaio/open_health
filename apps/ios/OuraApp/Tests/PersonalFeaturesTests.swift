@@ -1,5 +1,6 @@
 import XCTest
 import CoreLocation
+import SQLite3
 @testable import OuraApp
 
 final class PersonalFeaturesTests: XCTestCase {
@@ -148,6 +149,110 @@ final class PersonalFeaturesTests: XCTestCase {
         XCTAssertEqual(recorder.state, .idle)
         XCTAssertEqual(saved.durationSeconds, frozenAfterFailure, accuracy: 0.01)
         XCTAssertEqual(goodStore.list().count, 1)
+    }
+
+    private func tempDefaults() -> (UserDefaults, String) {
+        let suite = "openoura-test-\(UUID().uuidString)"
+        return (UserDefaults(suiteName: suite)!, suite)
+    }
+
+    func testIndoorRunIgnoresGPSAndSavesTypedDistance() throws {
+        let (defaults, suite) = tempDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let path = tempDBPath("indoor")
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let store = WorkoutStore(pathProvider: { path }, ringDBPathProvider: { path })
+
+        let recorder = RunRecorder(defaults: defaults)
+        recorder.start(indoor: true)
+        let now = Date()
+        for i in 0..<10 {
+            let ts = now.addingTimeInterval(Double(i))
+            recorder.ingestLocation(CLLocation(
+                coordinate: CLLocationCoordinate2D(latitude: Double(i) * 0.00004, longitude: 0),
+                altitude: 10, horizontalAccuracy: 5, verticalAccuracy: 5, timestamp: ts), now: ts)
+        }
+        XCTAssertTrue(recorder.points.isEmpty)
+        XCTAssertEqual(recorder.distanceMeters, 0)
+
+        let distance = try RunRecorder.indoorDistanceMeters(from: "5,2", units: .metric)
+        let saved = try recorder.finish(indoorDistanceMeters: distance, store: store)
+        XCTAssertEqual(recorder.state, .idle)
+        XCTAssertFalse(recorder.isIndoor)
+        XCTAssertFalse(RunRecorder.hasIndoorRunInProgress(defaults: defaults))
+
+        let loaded = try XCTUnwrap(store.list(sport: .run).first)
+        XCTAssertTrue(loaded.indoor)
+        XCTAssertEqual(loaded.label, "Indoor run")
+        XCTAssertEqual(loaded.distanceMeters ?? 0, 5200, accuracy: 0.001)
+        XCTAssertTrue(store.routePoints(workoutId: saved.id).isEmpty)
+    }
+
+    func testIndoorDistanceEntry() throws {
+        XCTAssertNil(try RunRecorder.indoorDistanceMeters(from: "  ", units: .metric))
+        XCTAssertEqual(try RunRecorder.indoorDistanceMeters(from: "3.1", units: .imperial) ?? 0,
+                       3.1 * UnitSystem.metersPerMile, accuracy: 0.001)
+        for bad in ["abc", "0", "-2", "1.2.3"] {
+            XCTAssertThrowsError(try RunRecorder.indoorDistanceMeters(from: bad, units: .metric), bad)
+        }
+    }
+
+    func testIndoorRunSurvivesAppBeingClosed() throws {
+        let (defaults, suite) = tempDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let first = RunRecorder(defaults: defaults)
+        first.start(indoor: true)
+        Thread.sleep(forTimeInterval: 0.3)
+
+        let relaunched = RunRecorder(defaults: defaults)
+        relaunched.restoreIndoorRun()
+        XCTAssertEqual(relaunched.state, .running)
+        XCTAssertTrue(relaunched.isIndoor)
+        XCTAssertGreaterThanOrEqual(relaunched.elapsedSeconds, 0.3)
+
+        relaunched.pause()
+        let paused = RunRecorder(defaults: defaults)
+        paused.restoreIndoorRun()
+        XCTAssertEqual(paused.state, .paused)
+        XCTAssertEqual(paused.elapsedSeconds, relaunched.elapsedSeconds, accuracy: 0.001)
+
+        paused.discard()
+        XCTAssertFalse(RunRecorder.hasIndoorRunInProgress(defaults: defaults))
+
+        // GPS runs are never picked up this way.
+        let outdoor = RunRecorder(defaults: defaults)
+        outdoor.start()
+        XCTAssertFalse(RunRecorder.hasIndoorRunInProgress(defaults: defaults))
+        outdoor.discard()
+    }
+
+    func testWorkoutsSavedBeforeIndoorRunsStayReadable() throws {
+        let path = tempDBPath("pre-indoor")
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, """
+            CREATE TABLE personal_workouts (
+                id TEXT PRIMARY KEY, sport TEXT NOT NULL, start_unix REAL NOT NULL,
+                end_unix REAL NOT NULL, duration_s REAL NOT NULL, distance_m REAL,
+                elevation_gain_m REAL, pool_length_m REAL, laps INTEGER, stroke TEXT,
+                notes TEXT, created_unix REAL NOT NULL);
+            INSERT INTO personal_workouts (id, sport, start_unix, end_unix, duration_s, created_unix)
+                VALUES ('old-run', 'run', 1750000000, 1750001500, 1500, 1750001500);
+            """, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+
+        let store = WorkoutStore(pathProvider: { path }, ringDBPathProvider: { path })
+        XCTAssertEqual(store.list().map(\.indoor), [false])
+
+        var indoorRun = try XCTUnwrap(store.list().first)
+        indoorRun.id = "indoor-run"
+        indoorRun.startUnix += 86_400
+        indoorRun.indoor = true
+        try store.save(indoorRun)
+        XCTAssertEqual(store.list().map(\.id), ["indoor-run", "old-run"])
+        XCTAssertEqual(store.list().map(\.indoor), [true, false])
     }
 
     func testGzipCodecRoundTripAndRFC1952Header() throws {
