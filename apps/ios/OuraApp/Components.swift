@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // Activity type → a clean SF Symbol. Keyword-matched so the ~40 AAD behaviour labels all
 // resolve to a sensible figure.* glyph; unknowns fall back to a neutral cardio symbol.
@@ -484,6 +485,96 @@ struct Hypnogram: View {
         }
         .frame(height: height)
         .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+}
+
+/// Publishes wall-clock updates for live "now" markers without relying on
+/// `TimelineView(.everyMinute)`, which can keep serving a stale pre-sleep `ctx.date`
+/// after screen unlock / foreground resume. Refreshes immediately on foreground,
+/// unlock, and system clock/timezone changes, and ticks on each local minute boundary
+/// while active.
+@MainActor
+final class NowClock: ObservableObject {
+    static let shared = NowClock()
+
+    @Published private(set) var now: Date = Date()
+    private var tickTask: Task<Void, Never>?
+    private var observers: [NSObjectProtocol] = []
+
+    init(observeSystem: Bool = true) {
+        if observeSystem {
+            let center = NotificationCenter.default
+            let wakeNames: [Notification.Name] = [
+                UIApplication.didBecomeActiveNotification,
+                UIApplication.willEnterForegroundNotification,
+                UIApplication.protectedDataDidBecomeAvailableNotification,
+                UIApplication.significantTimeChangeNotification,
+                .NSSystemTimeZoneDidChange,
+                .NSCalendarDayChanged,
+            ]
+            observers = wakeNames.map { name in
+                center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.refresh()
+                    }
+                }
+            }
+            observers.append(
+                center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.pause()
+                    }
+                }
+            )
+            scheduleNextMinute(from: now)
+        }
+    }
+
+    func refresh(at date: Date = Date(), schedule: Bool = true) {
+        now = date
+        if schedule { scheduleNextMinute(from: date) }
+    }
+
+    func pause() {
+        tickTask?.cancel()
+        tickTask = nil
+    }
+
+    nonisolated static func nextMinuteDelay(from date: Date) -> TimeInterval {
+        let seconds = date.timeIntervalSinceReferenceDate
+        let remainder = seconds.truncatingRemainder(dividingBy: 60)
+        var mod = remainder < 0 ? remainder + 60 : remainder
+        if mod >= 60 { mod = 0 }
+        // Wake 50 ms past the next minute boundary so Date() has definitely crossed it.
+        return max(0.05, 60 - mod + 0.05)
+    }
+
+    private func scheduleNextMinute(from date: Date) {
+        tickTask?.cancel()
+        let delay = Self.nextMinuteDelay(from: date)
+        tickTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.refresh()
+        }
+    }
+}
+
+/// Re-evaluates `content` with live `Date()` whenever `NowClock.shared` refreshes
+/// (screen unlock, foreground resume, minute tick) OR whenever the enclosing view
+/// re-renders (e.g., new ring sync data), so the "now" marker can never lag behind
+/// freshly synced graph data.
+struct LiveClock<Content: View>: View {
+    @ObservedObject private var clock = NowClock.shared
+    let content: (Date) -> Content
+
+    init(@ViewBuilder content: @escaping (Date) -> Content) {
+        self.content = content
+    }
+
+    var body: some View {
+        let _ = clock.now
+        content(Date())
     }
 }
 

@@ -1861,8 +1861,8 @@ struct ActivityReport: View {
         }
 
         Rule("movement across the day")
-        TimelineView(.everyMinute) { ctx in
-            MetProfile(timeline: s.wakingActivityTimeline(for: day, now: ctx.date))
+        LiveClock { now in
+            MetProfile(timeline: s.wakingActivityTimeline(for: day, now: now))
         }
 
         let bucketMin = prof.isEmpty ? 15.0 : 24.0 * 60.0 / Double(prof.count)

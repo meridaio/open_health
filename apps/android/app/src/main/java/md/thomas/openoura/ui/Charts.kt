@@ -4,9 +4,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -21,6 +22,9 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import java.time.LocalDateTime
 import kotlin.math.abs
@@ -179,19 +183,38 @@ fun Hypnogram(stages: List<Int>, height: Dp = 40.dp, modifier: Modifier = Modifi
     }
 }
 
-/** Returns the current local date-time and refreshes on each minute boundary. */
+/**
+ * Returns the current local date-time, refreshing immediately on start/resume (so waking
+ * from screen lock never waits out a paused `uptimeMillis` delay) and on every local
+ * minute boundary while active.
+ */
 @Composable
 internal fun rememberCurrentDateTime(): LocalDateTime {
-    var now by remember { mutableStateOf(LocalDateTime.now()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            val current = LocalDateTime.now()
-            now = current
-            val waitMs = ((60 - current.second) * 1000L - current.nano / 1_000_000L).coerceAtLeast(1000L)
-            delay(waitMs)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var tick by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_RESUME) {
+                tick++
+            }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    return now
+
+    LaunchedEffect(tick) {
+        val current = LocalDateTime.now()
+        val waitMs = ((60 - current.second) * 1000L - current.nano / 1_000_000L + 50L).coerceAtLeast(50L)
+        delay(waitMs)
+        tick++
+    }
+
+    // Read `tick` so every resume or minute tick triggers recomposition, while always
+    // returning live `LocalDateTime.now()` so any sync-driven recomposition is never stale.
+    @Suppress("UNUSED_VARIABLE")
+    val currentTick = tick
+    return LocalDateTime.now()
 }
 
 /**
