@@ -492,6 +492,7 @@ struct Hypnogram: View {
 struct MovementRidge: View {
     let profile: [Double]
     var height: CGFloat = 44
+    var nowFraction: Double? = nil
     var body: some View {
         Canvas { ctx, size in
             guard profile.count > 1 else { return }
@@ -508,6 +509,13 @@ struct MovementRidge: View {
             var line = Path(); line.move(to: pt(0))
             for i in 1..<n { line.addLine(to: pt(i)) }
             ctx.stroke(line, with: .color(Obs.chart.opacity(0.85)), style: .init(lineWidth: 1.2, lineJoin: .round))
+            if let f = nowFraction, f.isFinite, (0...1).contains(f), size.width > 0 {
+                let x = min(max(0.5, size.width * CGFloat(f)), max(0.5, size.width - 0.5))
+                var nowLine = Path()
+                nowLine.move(to: CGPoint(x: x, y: 0))
+                nowLine.addLine(to: CGPoint(x: x, y: size.height))
+                ctx.stroke(nowLine, with: .color(Obs.good.opacity(0.55)), lineWidth: 1)
+            }
         }
         .frame(height: height)
     }

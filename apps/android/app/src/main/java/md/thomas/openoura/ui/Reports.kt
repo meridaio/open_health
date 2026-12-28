@@ -240,7 +240,12 @@ private fun StageLegend() {
 fun ActivityReport(s: Summary, day: String, modifier: Modifier = Modifier) {
     val colors = Obs.colors
     val daily = s.activityDaily[day]
-    val timeline = remember(s, day) { s.wakingActivityTimeline(day) }
+    val now = rememberCurrentDateTime()
+    val nowDay = now.toLocalDate().format(Summary.YMD)
+    val nowTime = now.toLocalTime()
+    val timeline = remember(s, day, nowDay, nowTime.hour, nowTime.minute) {
+        s.wakingActivityTimeline(day, nowDay = nowDay, nowTime = nowTime)
+    }
     val sessions = s.workoutsOn(day)
 
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -298,29 +303,39 @@ fun MetProfile(timeline: WakingActivityTimeline, modifier: Modifier = Modifier) 
     val colors = Obs.colors
     Canvas(modifier.fillMaxWidth().height(120.dp)) {
         val pts = timeline.points
-        if (pts.size < 2) return@Canvas
         val span = max(timeline.endHour - timeline.startHour, 1e-6)
-        val peak = max(pts.maxOf { it.met }, 1.0)
 
         drawHGrid(colors.rule)
 
-        fun pt(i: Int) = Offset(
-            (size.width * ((pts[i].hour - timeline.startHour) / span)).toFloat().coerceIn(0f, size.width),
-            (size.height * (1 - min(1.0, pts[i].met / peak))).toFloat(),
-        )
+        if (pts.size >= 2) {
+            val peak = max(pts.maxOf { it.met }, 1.0)
 
-        val line = Path().apply {
-            moveTo(pt(0).x, pt(0).y)
-            for (i in 1 until pts.size) lineTo(pt(i).x, pt(i).y)
+            fun pt(i: Int) = Offset(
+                (size.width * ((pts[i].hour - timeline.startHour) / span)).toFloat().coerceIn(0f, size.width),
+                (size.height * (1 - min(1.0, pts[i].met / peak))).toFloat(),
+            )
+
+            val line = Path().apply {
+                moveTo(pt(0).x, pt(0).y)
+                for (i in 1 until pts.size) lineTo(pt(i).x, pt(i).y)
+            }
+            val area = Path().apply {
+                addPath(line)
+                lineTo(pt(pts.size - 1).x, size.height)
+                lineTo(pt(0).x, size.height)
+                close()
+            }
+            drawPath(area, colors.chart.copy(alpha = 0.14f))
+            drawPath(line, colors.chart.copy(alpha = 0.9f), style = Stroke(1.3f, join = StrokeJoin.Round))
         }
-        val area = Path().apply {
-            addPath(line)
-            lineTo(pt(pts.size - 1).x, size.height)
-            lineTo(pt(0).x, size.height)
-            close()
+
+        timeline.nowHour?.let { nowHour ->
+            if (size.width > 0f) {
+                val rawX = (size.width * ((nowHour - timeline.startHour) / span)).toFloat()
+                val x = rawX.coerceIn(0.5f, max(0.5f, size.width - 0.5f))
+                drawLine(colors.good.copy(alpha = 0.55f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
+            }
         }
-        drawPath(area, colors.chart.copy(alpha = 0.14f))
-        drawPath(line, colors.chart.copy(alpha = 0.9f), style = Stroke(1.3f, join = StrokeJoin.Round))
     }
 }
 

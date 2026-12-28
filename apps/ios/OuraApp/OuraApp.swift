@@ -56,7 +56,12 @@ struct TodayCard: View {
                         }
                         Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Obs.trace)
                     }
-                    MovementRidge(profile: s.activity_profile[day] ?? [])
+                    TimelineView(.everyMinute) { ctx in
+                        MovementRidge(
+                            profile: s.activity_profile[day] ?? [],
+                            nowFraction: Summary.dayNowFraction(for: day, now: ctx.date)
+                        )
+                    }
                     ForEach(Array(s.workoutsOn(day).prefix(2))) { w in
                         SessionRow(label: w.label, durationMin: w.durationMin, startHM: w.startHM)
                     }

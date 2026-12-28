@@ -236,15 +236,29 @@ const dayTitle = (ymd) => {
   return `${WD[dt.getDay()]} · ${fmtDay(ymd)}`;
 };
 
+// Fraction of calendar day `ymd` elapsed at `nowMs` (in the summary's timezone),
+// or null when `nowMs` falls outside `ymd`.
+function dayNowFraction(d, ymd, nowMs = Date.now()) {
+  const [y, mo, dd] = (ymd || "").split("-").map(Number);
+  if (!y || !mo || !dd) return null;
+  const tz = d && d.tz != null ? d.tz : CURRENT_TZ;
+  const dayStart = Date.UTC(y, mo - 1, dd) / 1000 - tz * 3600;
+  const f = (nowMs / 1000 - dayStart) / 86400;
+  return f >= 0 && f <= 1 ? f : null;
+}
+
 // continuous movement ridge (96 × 15-min MET buckets) as a filled SVG area
 const RIDGE_H = 30;
-function ridgeSvg(profile) {
+function ridgeSvg(profile, nowFraction = null) {
   const prof = (profile || []).map((v) => v || 0);
   if (prof.length < 2) return "";
   const peak = Math.max(0.5, ...prof);
   const pts = prof.map((v, i) => [(i / (prof.length - 1)) * 100, RIDGE_H - Math.min(1, v / peak) * RIDGE_H]);
   const d = `${smoothPath(pts)} L100 ${RIDGE_H} L0 ${RIDGE_H} Z`;
-  return `<svg class="day-ridge" viewBox="0 0 100 ${RIDGE_H}" preserveAspectRatio="none"><path d="${d}"/></svg>`;
+  const nowLine = nowFraction != null && Number.isFinite(nowFraction) && nowFraction >= 0 && nowFraction <= 1
+    ? `<line class="now-line" x1="${(nowFraction * 100).toFixed(2)}" y1="0" x2="${(nowFraction * 100).toFixed(2)}" y2="${RIDGE_H}" vector-effect="non-scaling-stroke"/>`
+    : "";
+  return `<svg class="day-ridge" viewBox="0 0 100 ${RIDGE_H}" preserveAspectRatio="none"><path d="${d}"/>${nowLine}</svg>`;
 }
 
 // the combined day card: a clickable Sleep region (→ sleep detail) above a clickable
@@ -275,7 +289,7 @@ function dayCard(d, ymd) {
   ap.append(el("div", "dp-head",
     `<span class="dp-tag">Activity</span><span class="dp-meta">${stat}</span><span class="dp-chev"></span>`));
   const prof = (d.activity_profile || {})[ymd];
-  if (prof && prof.length > 1) ap.insertAdjacentHTML("beforeend", ridgeSvg(prof));
+  if (prof && prof.length > 1) ap.insertAdjacentHTML("beforeend", ridgeSvg(prof, dayNowFraction(d, ymd)));
   const sessions = sessionsForDay(d, ymd);
   if (sessions.length) {
     const chips = el("div", "day-sessions");
@@ -1191,16 +1205,19 @@ function sleepSection(d, ymd, axis, cursor) {
 }
 
 // 15-minute MET-above-rest buckets across the day's own 24 h, on the day axis
-function movementSvg(prof, axis, w, h) {
+function movementSvg(prof, axis, w, h, nowSec = Date.now() / 1000) {
   const p = (prof || []).map((x) => x || 0);
   if (p.length < 2) return "";
   const x0 = axis.frac(axis.dayStart) * w, peak = Math.max(1, ...p), pad = 6;
   const pts = p.map((v, i) => [x0 + ((i + 0.5) / p.length) * (w - x0), pad + (1 - Math.min(1, v / peak)) * (h - 2 * pad)]);
   const line = smoothPath(pts);
   const [first, last] = [pts[0][0].toFixed(1), pts[pts.length - 1][0].toFixed(1)];
+  const nowLine = nowSec != null && Number.isFinite(nowSec) && nowSec >= axis.dayStart && nowSec <= axis.t1
+    ? `<line class="now-line" x1="${(axis.frac(nowSec) * w).toFixed(1)}" y1="0" x2="${(axis.frac(nowSec) * w).toFixed(1)}" y2="${h}" vector-effect="non-scaling-stroke"/>`
+    : "";
   return `<svg class="lane-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">` +
     `<path d="${line} L${last} ${h} L${first} ${h} Z" fill="var(--accent)" opacity="0.14"/>` +
-    `<path d="${line}" fill="none" stroke="var(--accent)" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg>`;
+    `<path d="${line}" fill="none" stroke="var(--accent)" stroke-width="1.4" vector-effect="non-scaling-stroke"/>${nowLine}</svg>`;
 }
 
 function activitySection(d, ymd, axis, cursor) {

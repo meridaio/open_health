@@ -352,7 +352,17 @@ data class WakingActivityTimeline(
     val points: List<TimedActivityPoint>,
     val startCaption: String,
     val endCaption: String,
+    val nowHour: Double? = null,
 )
+
+fun dayNowFraction(
+    day: String,
+    nowDay: String = LocalDate.now().format(Summary.YMD),
+    nowTime: LocalTime = LocalTime.now(),
+): Float? {
+    if (day != nowDay) return null
+    return ((nowTime.hour * 60 + nowTime.minute) / (24f * 60f)).coerceIn(0f, 1f)
+}
 
 fun Summary.wakingActivityTimeline(
     day: String,
@@ -375,11 +385,17 @@ fun Summary.wakingActivityTimeline(
         }
     ) ?: 23.0
 
-    val nowHour: Double? =
-        if (day == nowDay) nowTime.hour + nowTime.minute / 60.0 else null
+    val clockNow = nowTime.hour + nowTime.minute / 60.0
+    val sameDayNow: Double? = if (day == nowDay) clockNow else null
     val bed = observedBed ?: hourAfterWake(estimatedBed, wake)
-    val end = minOf(30.0, maxOf(wake + 4, bed, nowHour ?: 0.0))
-    val endIsNow = nowHour?.let { it > bed } ?: false
+    val end = minOf(30.0, maxOf(wake + 4, bed, sameDayNow ?: 0.0))
+    val endIsNow = sameDayNow?.let { it > bed } ?: false
+    val candidateNow: Double? = when {
+        sameDayNow != null -> sameDayNow
+        observedBed == null && nextDay(day) == nowDay -> 24.0 + clockNow
+        else -> null
+    }
+    val markerNowHour = candidateNow?.takeIf { it in wake..end }
 
     val profiles = listOf(
         0.0 to (activityProfile[day] ?: emptyList()),
@@ -404,6 +420,7 @@ fun Summary.wakingActivityTimeline(
         startCaption = "wake ${clockLabel(wake)}",
         endCaption = if (endIsNow) "now ${clockLabel(end)}"
         else "${if (observedBed == null) "estimated bed" else "bed"} ${clockLabel(end)}",
+        nowHour = markerNowHour,
     )
 }
 

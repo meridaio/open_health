@@ -14,13 +14,25 @@ w.fetch = async url => {
   requests.push(url);
   return { ok: true, json: async () => ({ minutes: 15, bins: [], latest: null }) };
 };
-w.eval(fs.readFileSync('dashboard/web/app.js', 'utf8').replace(/load\(\);\s*$/, '') + '\nwindow.openDayPage = openDayPage; window.toggleLive = toggleLive;');
+w.eval(fs.readFileSync('dashboard/web/app.js', 'utf8').replace(/load\(\);\s*$/, '') + '\nwindow.openDayPage = openDayPage; window.toggleLive = toggleLive; window.dayNowFraction = dayNowFraction; window.ridgeSvg = ridgeSvg; window.dayAxis = dayAxis; window.movementSvg = movementSvg;');
 const start = Date.UTC(2026, 8, 25, 22) / 1000;
 const night = { ymd: '2026-09-25', wake_ymd: '2026-09-26', start_unix: start,
   end_unix: start + 8 * 3600, start: '22:00', end: '06:00', in_bed_h: 8,
   stages_full: [2, 0, 4], staging_complete: false, metrics: {},
   series_t: { motion: [[start + 60, 2]], hr: [[start, 60], [start + 300, 62]] }, series: {} };
 const data = { tz: 5.75, nights: [night], activity_daily: {}, activity_profile: {}, activity: [] };
+// Verify "now" line placement on both calendar-day ridge and day-axis movement lane.
+const noonMs = Date.UTC(2026, 8, 26, 12, 0) - 5.75 * 3600 * 1000;
+assert(Math.abs(w.dayNowFraction(data, '2026-09-26', noonMs) - 0.5) < 1e-9);
+assert.equal(w.dayNowFraction(data, '2026-09-25', noonMs), null);
+assert.equal(w.dayNowFraction(data, '2026-09-27', noonMs), null);
+assert(w.ridgeSvg([0, 1, 2], 0.5).includes('<line class="now-line" x1="50.00"'));
+assert(!w.ridgeSvg([0, 1, 2], null).includes('now-line'));
+const axis = w.dayAxis(data, '2026-09-26');
+const expectedX = (axis.frac(noonMs / 1000) * 1000).toFixed(1);
+assert(w.movementSvg([0, 1, 2], axis, 1000, 90, noonMs / 1000).includes(`<line class="now-line" x1="${expectedX}"`));
+assert(!w.movementSvg([0, 1, 2], axis, 1000, 90, axis.dayStart - 60).includes('now-line'));
+assert(!w.movementSvg([0, 1, 2], axis, 1000, 90, axis.t1 + 60).includes('now-line'));
 w.openDayPage(data, '2026-09-26');
 assert(w.document.querySelector('#sec-sleep'));
 assert(w.document.querySelector('#sec-activity'));

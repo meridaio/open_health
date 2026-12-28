@@ -3,6 +3,7 @@ package md.thomas.openoura.data
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import java.time.LocalTime
 
 /**
  * The day-pairing rule is duplicated across all three clients (web `wakeYmd()` in
@@ -134,5 +135,46 @@ class DayPairingTest {
         val day = s.workoutsOn("2026-03-02")
         assertEquals(1, day.size)
         assertEquals("walk", day[0].label)
+    }
+
+    @Test
+    fun `activity now marker tracks today and open post-midnight waking windows`() {
+        assertNull(dayNowFraction("2026-12-26", "2026-12-27", LocalTime.of(16, 5)))
+        assertNull(dayNowFraction("2026-12-28", "2026-12-27", LocalTime.of(16, 5)))
+        assertEquals(0.0f, dayNowFraction("2026-12-27", "2026-12-27", LocalTime.of(0, 0))!!, 1e-6f)
+        assertEquals(0.5f, dayNowFraction("2026-12-27", "2026-12-27", LocalTime.of(12, 0))!!, 1e-6f)
+        assertEquals((16 * 60 + 5) / 1440f, dayNowFraction("2026-12-27", "2026-12-27", LocalTime.of(16, 5))!!, 1e-6f)
+
+        val summary = Summary(
+            nights = listOf(night("2026-12-26", "23:00", "07:00", inBedH = 8.0))
+        )
+        val midDay = summary.wakingActivityTimeline("2026-12-27", "2026-12-27", LocalTime.of(16, 5))
+        assertEquals(16.0 + 5.0 / 60.0, midDay.nowHour!!, 1e-9)
+
+        val pastBed = summary.wakingActivityTimeline("2026-12-27", "2026-12-27", LocalTime.of(23, 30))
+        assertEquals(23.5, pastBed.nowHour!!, 1e-9)
+        assertEquals(23.5, pastBed.endHour, 1e-9)
+
+        assertNull(summary.wakingActivityTimeline("2026-12-27", "2026-12-27", LocalTime.of(5, 30)).nowHour)
+        assertNull(summary.wakingActivityTimeline("2026-12-26", "2026-12-27", LocalTime.of(16, 5)).nowHour)
+
+        val lateOwl = Summary(
+            nights = listOf(night("2026-12-25", "01:00", "08:00", inBedH = 7.0))
+        )
+        val openAfterMidnight = lateOwl.wakingActivityTimeline("2026-12-26", "2026-12-27", LocalTime.of(0, 30))
+        assertEquals(24.5, openAfterMidnight.nowHour!!, 1e-9)
+        assertEquals(25.0, openAfterMidnight.endHour, 1e-9)
+
+        val afterMidnightPastEnd = lateOwl.wakingActivityTimeline("2026-12-26", "2026-12-27", LocalTime.of(9, 0))
+        assertNull(afterMidnightPastEnd.nowHour)
+        assertEquals(25.0, afterMidnightPastEnd.endHour, 1e-9)
+
+        val closedAfterMidnight = Summary(
+            nights = listOf(
+                night("2026-12-26", "01:00", "08:00", inBedH = 7.0),
+                night("2026-12-25", "01:00", "08:00", inBedH = 7.0),
+            )
+        )
+        assertNull(closedAfterMidnight.wakingActivityTimeline("2026-12-26", "2026-12-27", LocalTime.of(0, 30)).nowHour)
     }
 }
