@@ -56,10 +56,10 @@ struct TodayCard: View {
                         }
                         Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Obs.trace)
                     }
-                    TimelineView(.everyMinute) { ctx in
+                    LiveClock { now in
                         MovementRidge(
                             profile: s.activity_profile[day] ?? [],
-                            nowFraction: Summary.dayNowFraction(for: day, now: ctx.date)
+                            nowFraction: Summary.dayNowFraction(for: day, now: now)
                         )
                     }
                     ForEach(Array(s.workoutsOn(day).prefix(2))) { w in
@@ -907,9 +907,11 @@ struct RootView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
+                NowClock.shared.refresh()
                 reloadWorkouts()
                 requestAutomaticSync()
             } else if phase == .background {
+                NowClock.shared.pause()
                 WorkCoordinator.shared.invalidateAnalysis()
             }
         }

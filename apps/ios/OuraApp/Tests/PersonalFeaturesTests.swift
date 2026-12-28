@@ -317,4 +317,18 @@ final class PersonalFeaturesTests: XCTestCase {
         ])
         XCTAssertNil(closedAfterMidnight.wakingActivityTimeline(for: "2026-12-26", now: date(2026, 12, 27, 0, 30), calendar: cal).nowHour)
     }
+
+    @MainActor
+    func testNowClockDelayAndRefresh() {
+        let base = Date(timeIntervalSinceReferenceDate: 600_000_000) // exact minute boundary
+        XCTAssertEqual(NowClock.nextMinuteDelay(from: base), 60.05, accuracy: 1e-6)
+        XCTAssertEqual(NowClock.nextMinuteDelay(from: base.addingTimeInterval(30)), 30.05, accuracy: 1e-6)
+        XCTAssertEqual(NowClock.nextMinuteDelay(from: base.addingTimeInterval(59.99)), 0.06, accuracy: 1e-6)
+        XCTAssertEqual(NowClock.nextMinuteDelay(from: base.addingTimeInterval(0.05)), 60.00, accuracy: 1e-6)
+
+        let clock = NowClock(observeSystem: false)
+        let target = base.addingTimeInterval(1234)
+        clock.refresh(at: target, schedule: false)
+        XCTAssertEqual(clock.now, target)
+    }
 }

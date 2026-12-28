@@ -248,6 +248,7 @@ function dayNowFraction(d, ymd, nowMs = Date.now()) {
 }
 
 // continuous movement ridge (96 × 15-min MET buckets) as a filled SVG area
+let NOW_CLIP_SEQ = 0;
 const RIDGE_H = 30;
 function ridgeSvg(profile, nowFraction = null) {
   const prof = (profile || []).map((v) => v || 0);
@@ -255,10 +256,18 @@ function ridgeSvg(profile, nowFraction = null) {
   const peak = Math.max(0.5, ...prof);
   const pts = prof.map((v, i) => [(i / (prof.length - 1)) * 100, RIDGE_H - Math.min(1, v / peak) * RIDGE_H]);
   const d = `${smoothPath(pts)} L100 ${RIDGE_H} L0 ${RIDGE_H} Z`;
-  const nowLine = nowFraction != null && Number.isFinite(nowFraction) && nowFraction >= 0 && nowFraction <= 1
-    ? `<line class="now-line" x1="${(nowFraction * 100).toFixed(2)}" y1="0" x2="${(nowFraction * 100).toFixed(2)}" y2="${RIDGE_H}" vector-effect="non-scaling-stroke"/>`
-    : "";
-  return `<svg class="day-ridge" viewBox="0 0 100 ${RIDGE_H}" preserveAspectRatio="none"><path d="${d}"/>${nowLine}</svg>`;
+  const hasNow = nowFraction != null && Number.isFinite(nowFraction) && nowFraction >= 0 && nowFraction <= 1;
+  if (!hasNow) {
+    return `<svg class="day-ridge" viewBox="0 0 100 ${RIDGE_H}" preserveAspectRatio="none"><path d="${d}"/></svg>`;
+  }
+  const nowX = nowFraction * 100;
+  let dataHtml = "";
+  if (nowX > 0) {
+    const clipId = `now-clip-${++NOW_CLIP_SEQ}`;
+    dataHtml = `<defs><clipPath id="${clipId}"><rect x="-2" y="-2" width="${(nowX + 2).toFixed(2)}" height="${RIDGE_H + 4}"/></clipPath></defs>` +
+      `<g clip-path="url(#${clipId})"><path d="${d}"/></g>`;
+  }
+  return `<svg class="day-ridge" viewBox="0 0 100 ${RIDGE_H}" preserveAspectRatio="none">${dataHtml}</svg>`;
 }
 
 // the combined day card: a clickable Sleep region (→ sleep detail) above a clickable
@@ -1212,12 +1221,20 @@ function movementSvg(prof, axis, w, h, nowSec = Date.now() / 1000) {
   const pts = p.map((v, i) => [x0 + ((i + 0.5) / p.length) * (w - x0), pad + (1 - Math.min(1, v / peak)) * (h - 2 * pad)]);
   const line = smoothPath(pts);
   const [first, last] = [pts[0][0].toFixed(1), pts[pts.length - 1][0].toFixed(1)];
-  const nowLine = nowSec != null && Number.isFinite(nowSec) && nowSec >= axis.dayStart && nowSec <= axis.t1
-    ? `<line class="now-line" x1="${(axis.frac(nowSec) * w).toFixed(1)}" y1="0" x2="${(axis.frac(nowSec) * w).toFixed(1)}" y2="${h}" vector-effect="non-scaling-stroke"/>`
-    : "";
-  return `<svg class="lane-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">` +
-    `<path d="${line} L${last} ${h} L${first} ${h} Z" fill="var(--accent)" opacity="0.14"/>` +
-    `<path d="${line}" fill="none" stroke="var(--accent)" stroke-width="1.4" vector-effect="non-scaling-stroke"/>${nowLine}</svg>`;
+  const paths = `<path d="${line} L${last} ${h} L${first} ${h} Z" fill="var(--accent)" opacity="0.14"/>` +
+    `<path d="${line}" fill="none" stroke="var(--accent)" stroke-width="1.4" vector-effect="non-scaling-stroke"/>`;
+  const hasNow = nowSec != null && Number.isFinite(nowSec) && nowSec >= axis.dayStart && nowSec <= axis.t1;
+  if (!hasNow) {
+    return `<svg class="lane-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${paths}</svg>`;
+  }
+  const nowX = axis.frac(nowSec) * w;
+  let dataHtml = "";
+  if (nowX > x0) {
+    const clipId = `now-clip-${++NOW_CLIP_SEQ}`;
+    dataHtml = `<defs><clipPath id="${clipId}"><rect x="-2" y="-4" width="${(nowX + 2).toFixed(1)}" height="${h + 8}"/></clipPath></defs>` +
+      `<g clip-path="url(#${clipId})">${paths}</g>`;
+  }
+  return `<svg class="lane-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${dataHtml}</svg>`;
 }
 
 function activitySection(d, ymd, axis, cursor) {
@@ -1238,6 +1255,7 @@ function activitySection(d, ymd, axis, cursor) {
   if (svg) {
     const p = prof.map((v) => v || 0), bucketS = 86400 / p.length;
     const at = (t) => {
+      if (t > Date.now() / 1000) return "—";
       const i = Math.floor((t - axis.dayStart) / bucketS);
       return i >= 0 && i < p.length ? `${p[i].toFixed(1)} MET` : "—";
     };
