@@ -1,6 +1,6 @@
-# Running Oura's on-device models on your synced data
+# Running Oura's models on your synced data
 
-The ring ships Oura's analysis as encrypted on-device PyTorch models. Once
+The ring ships Oura's analysis as encrypted PyTorch models. Once
 decrypted locally (into the gitignored `notes/models/`), several of them run on
 the signals we already sync into `oura.db`. This page indexes the runners and what
 each can and can't do.

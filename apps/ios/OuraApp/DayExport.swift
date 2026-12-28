@@ -34,8 +34,6 @@ struct DayExport: Encodable {
         var daily: DailyStat?
         var profile_met: [Double]        // 96 × 15-min mean MET above rest
         var timeline: Timeline
-        var workouts: [WorkoutSession]
-        var model_errors: [String]
     }
     struct Timeline: Encodable {
         struct Point: Encodable { var hour: Double; var met: Double }
@@ -83,9 +81,7 @@ struct DayExport: Encodable {
         case .activity:
             activity = ActivitySection(daily: s.activity_daily[day],
                                 profile_met: s.activity_profile[day] ?? [],
-                                timeline: Timeline(s.wakingActivityTimeline(for: day)),
-                                workouts: s.workoutsOn(day),
-                                model_errors: s.modelErrors.filter { $0.contains(day) })
+                                timeline: Timeline(s.wakingActivityTimeline(for: day)))
         }
     }
 

@@ -1,12 +1,11 @@
 #!/bin/sh
 # Xcode Cloud post-clone: a clean cloud checkout has no OuraCore.xcframework and no
 # OuraApp.xcodeproj (both gitignored), so build the Rust UniFFI xcframework and
-# generate the MODEL-FREE Xcode project the workflow archives. The torch models
-# (libtorch + .ptl) are NOT part of CI — they live only in the local project.yml.
+# generate the Xcode project the workflow archives.
 set -e
-echo "=== ci_post_clone: Rust xcframework + xcodegen (model-free) ==="
+echo "=== ci_post_clone: Rust xcframework + xcodegen ==="
 
-# xcodegen, to generate the project from project-ci.yml. Idempotent: newer Xcode
+# xcodegen, to generate the project from project.yml. Idempotent: newer Xcode
 # Cloud images may already provide it, and `brew install` on an existing formula
 # is fine, but skip it when present to avoid brew hiccups failing the clone.
 command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
@@ -27,8 +26,8 @@ REPO="${CI_PRIMARY_REPOSITORY_PATH:-$PWD}"
 # OuraCore.xcframework (device + sim) from the committed UniFFI bindings
 bash "$REPO/apps/ios/build-xcframework.sh"
 
-# the model-free Xcode project the Xcode Cloud workflow builds + archives
+# the Xcode project the Xcode Cloud workflow builds + archives
 cd "$REPO/apps/ios/OuraApp"
-xcodegen generate --spec project-ci.yml
+xcodegen generate
 
 echo "=== ci_post_clone done ==="

@@ -2472,13 +2472,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oura-ffi"
-version = "0.1.0"
-dependencies = [
- "oura-analysis",
-]
-
-[[package]]
 name = "oura-link"
 version = "0.1.0"
 source = "git+https://github.com/Th0rgal/open_oura?rev=ef5d6c3ac1b22e320a096dcfe4480fc10907ef6f#ef5d6c3ac1b22e320a096dcfe4480fc10907ef6f"

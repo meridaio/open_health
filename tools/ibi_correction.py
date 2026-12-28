@@ -20,7 +20,7 @@ Output is delayed (beats come out 3+3 calls later) and at most 4 beats are emitt
 input call; beats still buffered at the end of the stream are never emitted.
 
 All arithmetic mirrors the arm64 code: integer fields are u16/u8/u32/u64 and every
-floating-point operation is IEEE float32 (numpy.float32 here, Float in Swift).
+floating-point operation is IEEE float32 (numpy.float32 here).
 Comparisons are written so NaN behaves like the native branch conditions.
 """
 import math

@@ -11,9 +11,9 @@ docs/algorithms/sleep-staging.md):
 * every unit adds its trees per class in the native fadd order, then the global bias
   (+0.0) and treelite's softmax (max by strict '>' over r0..r3, ((e0+e1)+e2)+e3);
 * the 4 doubles are cast to float32.
-apps/ios/OuraApp/NssaOps.c implements the same evaluator over the same file.
+tools/nssa_ops.c implements the same evaluator over the same file.
 
-File layout (little endian), shared with NssaOps.c:
+File layout (little endian), shared with nssa_ops.c:
   magic "NSSAFOR1", u32 num_class, u32 num_feature, u32 n_nodes, u32 n_trees,
   u32 n_units, u32 n_ops
   n_trees x u32 root node index

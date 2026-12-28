@@ -1,15 +1,15 @@
 # Two clients, one core — keep them in sync
 
-open_oura has **two user-facing clients that render the same health data**. When you
+open_health has **two user-facing clients that render the same health data**. When you
 add or change a feature, you almost always have to touch **both**. This is the map.
 (There is no Android client; don't mirror changes for one.)
 
 | | Web dashboard | Native iOS app |
 | --- | --- | --- |
 | Where | `dashboard/web/` (vanilla HTML/CSS/JS) served by `crates/oura-cli/src/dashboard.rs` | `apps/ios/OuraApp/` (SwiftUI) on `crates/oura-core` (UniFFI) |
-| Entry | `oura dashboard` → `http://127.0.0.1:8090` | `apps/ios/OuraApp/build_run.sh` (model-free) / `build_run_torch.sh` (on-device models) |
-| Render code | `app.js`, `styles.css`, `index.html` | `OuraApp.swift`, `Theme.swift` |
-| Models run via | Python torch runners (`tools/run_*_model.py`) | on-device `.ptl` (`TorchBridge.{h,mm}` + `SleepStaging`/`CvaModel`/`ActivityModel.swift`) |
+| Entry | `oura dashboard` → `http://127.0.0.1:8090` | `apps/ios/OuraApp/build_run.sh` |
+| Render code | `app.js`, `styles.css`, `index.html` | `OuraApp.swift`, `Reports.swift`, `Components.swift`, `Theme.swift` |
+| Models run via | Python torch runners (`tools/run_*_model.py`) | none, by design (see "Web-only" below) |
 
 ## The one shared brain: `crates/oura-summary`
 
@@ -17,10 +17,10 @@ add or change a feature, you almost always have to touch **both**. This is the m
 vitals, per-night stats, the digest, the MET activity profile, steps/kcal, device health. The
 web calls it in `dashboard.rs`; iOS calls it through `oura-core`'s `summary_json()`
 FFI. The models are injected via the `ModelRunner` trait (web: `PythonRunner`; iOS:
-`NoModelRunner` + its own on-device torch code).
+`NoModelRunner`, which leaves the model fields null).
 
-The non-model math is the **ported ecore ground truth** from `crates/oura-analysis`
-(`ported::{spo2, temperature, metabolic, baseline}`): SpO₂ calibration, nightly skin
+The non-model math is the **ported ecore ground truth** from open_oura's `oura-analysis`
+crate (`ported::{spo2, temperature, metabolic, baseline}`): SpO₂ calibration, nightly skin
 temperature, Schofield BMR (→ `total_kcal`), Jackson VO₂max, steps→distance, and the
 annealing-EMA personal baseline behind each vital's `delta_pct`. Add a new derived
 metric there once and both clients receive it in the JSON.
@@ -30,9 +30,7 @@ metric there once and both clients receive it in the JSON.
 - **A new computed metric / field** → add it once in `oura-summary` (`build_summary`). Both
   clients receive it in the JSON. Then render it in **`app.js` and `OuraApp.swift`**.
 - **A new visualization / UI** (no new data) → do it in **both**.
-- **A new model** → wire **both** runners: a `tools/run_*_model.py` (used by `PythonRunner`)
-  and an `oura_*` function in `TorchBridge.mm` + a Swift `*Model.swift` — each building the
-  same input tensors and folding the result into the summary.
+- **A new model** → web only: add a `tools/run_*_model.py` and call it from `PythonRunner`.
 
 ## Feature ↔ feature correspondence
 
@@ -41,15 +39,16 @@ metric there once and both clients receive it in the JSON.
 | Digest headline | `load()` digest | `RootView` digest | `digest` | — |
 | Vitals (HRV/RHR/temp/SpO₂) | `renderTiles` / `VitalCell`-like | `VitalCell` | `vitals`, `nights[]` | — |
 | **Unified day (night + activity)** | `renderDay`, `dayCard` | `TodayCard` | `nights[]`, `activity*` | — |
-| **Full-page sleep report** (polysomnograph + clinical metrics + interpretation) | `openDayPage`→`sleepReport`, `polysomnograph`, `hypnoSvg` | `DayReportView`→`SleepReport`, `Polysomnograph` (Reports.swift) | `nights[].{stages_full,series,metrics}` | SleepNet |
-| **Sleep debt** (14-day card + cumulative debt / total sleep detail) | `renderSleepDebt`→`openSleepDebt` | `SleepDebtCard`→`SleepDebtDetail` | `sleep_debt`, grouped by wake date including naps | SleepNet |
-| **Full-page activity report** (24h MET profile + intensity metrics) | `openDayPage`→`activityReport`, `metProfileSvg` | `DayReportView`→`ActivityReport`, `MetProfile` (Reports.swift) | `activity_profile`, `activity_daily`, `activity` | AAD |
-| Stage breakdown | `stageBar` | `StageBreakdown` | `nights[].{deep,light,rem,wake}_pct` | SleepNet |
-| **Autonomic recovery by stage** (mean HR/HRV in deep/light/REM) | `sleepReport` autonomic grid | `SleepReport` `autonomicGrid` | `nights[].autonomic` | SleepNet (needs hypnogram) |
-| **Cardiovascular age** | `renderCardio` | Cardio section | `cardio` | CVA (web: Python · iOS: `CvaModel`) |
+| **Full-page sleep report** (polysomnograph + clinical metrics + interpretation) | `openDayPage`→`sleepReport`, `polysomnograph`, `hypnoSvg` | `DayReportView`→`SleepReport`, `Polysomnograph` (Reports.swift) | `nights[].{stages_full,series,metrics}` | Web: NSSA · iOS: ring's own staging |
+| **Sleep debt** (14-day card + cumulative debt / total sleep detail) | `renderSleepDebt`→`openSleepDebt` | `SleepDebtCard`→`SleepDebtDetail` | `sleep_debt`, grouped by wake date including naps | same as the sleep report |
+| **Full-page activity report** (24h MET profile + intensity metrics) | `openDayPage`→`activityReport`, `metProfileSvg` | `DayReportView`→`ActivityReport`, `MetProfile` (Reports.swift) | `activity_profile`, `activity_daily` (web also `activity`) | — (detected sessions are web-only) |
+| Stage breakdown | `stageBar` | `StageBreakdown` | `nights[].{deep,light,rem,wake}_pct` | same as the sleep report |
+| **Autonomic recovery by stage** (mean HR/HRV in deep/light/REM) | `sleepReport` autonomic grid | `SleepReport` `autonomicGrid` | `nights[].autonomic` | — (needs a hypnogram) |
+| **Cardiovascular age** | `renderCardio` | not on iOS | `cardio` | CVA |
 | **VO₂max estimate** | `renderCardio` | Fitness section | `fitness.vo2max` | — (Jackson, model-free) |
 | Movement ridge | `ridgeSvg` | `MovementRidge` | `activity_profile` | — (MET, model-free) |
-| **Activity sessions / workouts** | `openActDetail` (session) | workouts section | `activity` | AAD (web: Python · iOS: `ActivityModel`) |
+| **Detected activity sessions** | `openActDetail` (session) | not on iOS (it records its own workouts, below) | `activity` | AAD |
+| **Symptom radar** | `renderIllness` | symptom radar section | `symptoms`; web prefers `illness` when present | Web: illness model · iOS: model-free |
 | Steps / active calories / **distance** | activity report stats | activity day stats | `activity_daily` (incl. `distance_m`) | — |
 | Previous days browser | `openDaysBrowser` → `openDayPage` | `AllDaysView` → `DayDetailView` | day keys | — |
 | Device & data health | `renderDevice` | device section | `device`, `streams` | — |
@@ -92,43 +91,46 @@ a nap doesn't shadow the real sleep.
 
 ## Sleep metrics: two code paths, one algorithm — keep them in sync
 
-The clinical sleep metrics (onset/REM latency, WASO, awakenings, cycles, fragmentation) and
-sleep debt are computed **twice** and must stay identical: in Rust (`oura-summary`
-`sleep_metrics` / `smooth_stages` / `count_bouts` / `count_periods` + `sleep_debt_summary`)
-for the web, and in Swift (`Reports.swift` `Sleep.metrics` / `Sleep.smooth` +
-`Summary.stagedSleepDebt`) for iOS. Sleep debt groups every sleep session by wake-date,
-including naps in that day's total, then evaluates 14 calendar days with at least five
-valid days; this matches the decompiled Android input and UI. The nightly **sleep need**
-is personalized like Oura's (`SleepDebtInput.longTermSleepTimeAvgSeconds` ← the long-term
-`sleepTimeAvg` baseline): each day's need is the mean of that user's daily totals over the
-previous 90 days, IQR-outlier-filtered, clamped to 7–9 h, rounded to 15 min, causal (a
-night never sets its own need), with an 8 h fallback below 14 valid history days — see
-Rust `sleep_need_s` and its Swift mirror `needS(on:)` in `stagedSleepDebt`. The web reads it from the
-summary JSON; iOS recomputes from the
-**on-device** SleepNet hypnogram (`NightRow.stages`), because it runs `build_summary` with
-`NoModelRunner` (no server-side staging), so the FFI `stages_full`/`metrics` are empty there.
-The raw signal series (`nights[].series`) DO come from the FFI everywhere. If you change the
-smoothing window or a metric definition, change **both** implementations.
+The clinical sleep metrics (onset/REM latency, WASO, awakenings, cycles, fragmentation) are
+computed **twice** and must stay identical: in Rust (`oura-summary` `sleep_metrics` /
+`smooth_stages` / `count_bouts` / `count_periods`), which fills `nights[].metrics` for the
+web, and in Swift (`Reports.swift` `Sleep.metrics` / `Sleep.smooth`), which iOS runs over the
+hypnogram in the same JSON. If you change the smoothing window or a metric definition, change
+**both** implementations.
 
-**Autonomic-by-stage** (mean HR/HRV per sleep stage) is the same story: Rust
-`autonomic_by_stage` fills `nights[].autonomic` for the web; iOS recomputes
-(`Sleep.autonomic` in Swift) from its on-device hypnogram since that FFI field is
-null under `NoModelRunner`. One deliberate difference: the web maps each HRV/HR sample to a
-stage by its **true timestamp** (`hrv_event` gives `interval_min`-spaced samples), while
-iOS only has the even-spread downsampled `series`, so it aligns by **index
-fraction** — the two can differ by a hair. We expose per-stage means (esp. deep-sleep HRV) rather than an overnight HRV "slope":
-nocturnal HRV is stage-driven (deep ↑, REM ↓), so a slope tracks stage order, not recovery —
-which is why Oura's own app has no per-night HRV trend either.
+**The hypnogram itself** comes from `build_summary`. On the web it is NSSA when the Python
+runner is set up, then the ring's own staging, then an estimate from the signals. iOS has only
+the ring's own staging, so a night the ring did not stage has no hypnogram there.
+
+**Sleep debt** is computed once, in Rust (`sleep_debt_summary`), and both clients read it from
+`sleep_debt`. It groups every sleep session by wake date, including naps in that day's total,
+then evaluates 14 calendar days with at least five valid days; this matches the decompiled
+Android input and UI. The nightly **sleep need** is personalized like Oura's
+(`SleepDebtInput.longTermSleepTimeAvgSeconds` ← the long-term `sleepTimeAvg` baseline): each
+day's need is the mean of that user's daily totals over the previous 90 days,
+IQR-outlier-filtered, clamped to 7–9 h, rounded to 15 min, causal (a night never sets its own
+need), with an 8 h fallback below 14 valid history days. See `sleep_need_s`.
+
+**Autonomic-by-stage** (mean HR/HRV per sleep stage) also has two implementations: Rust
+`autonomic_by_stage` fills `nights[].autonomic` for the web, and `Sleep.autonomic` in Swift
+does the same from the timestamped samples in the JSON (`series_t`), falling back to the
+precomputed field. We expose per-stage means (esp. deep-sleep HRV) rather than an overnight
+HRV "slope": nocturnal HRV is stage-driven (deep ↑, REM ↓), so a slope tracks stage order, not
+recovery — which is why Oura's own app has no per-night HRV trend either.
 
 ## Known gaps
 
 ### Web-only, not on iOS
 
+- **Everything that needs one of Oura's ML models**: cardiovascular age, detected activity
+  sessions, the NSSA hypnogram and Oura's illness model. **Deliberately web-only**: the iOS app
+  runs no models. It shows the ring's own hypnogram and the model-free symptom radar instead.
+- **Signal-estimated hypnogram**: the web estimates stages for a night that nothing else staged.
 - **Advanced & debugging**: on-ring feature toggles (`/api/feature`) and the per-type
   event stream. Profile editing is native on iOS, including optional health
   import for height, weight, date of birth and biological sex, plus optional
-  export of workouts (add/remove as detections change), sleep stages, heart rate, HRV,
-  resting HR, steps, calories, and distance.
+  export of recorded workouts, sleep stages, heart rate, HRV, resting HR, steps, calories,
+  and distance.
 - **DNA explorer** (`/dna`): reads genome `*.vcf.gz` files and scores single-SNP **traits**
   against the editable `dna/catalog.json`, plus **polygenic scores** — the illustrative
   built-ins in the catalog *and* real [PGS Catalog](https://www.pgscatalog.org/) scoring
@@ -164,17 +166,15 @@ which is why Oura's own app has no per-night HRV trend either.
 
 - **Blood panel** (`/blood`): tracks lab-test markers over time, reads each against its
   reference range, and surfaces the ones worth attention with plain-language advice. The
-  compute — status (in/out of range), trend across draws, which side is "concerning" per
+  compute — PDF import, status (in/out of range), trend across draws, which side is "concerning" per
   marker, and the attention list — is real and lives in `crates/oura-cli/src/blood.rs`;
   the front-end is `dashboard/web/blood.{html,js,css}` (each marker card is a
   reference-band sparkline in the main dashboard's graph idiom, with a full time-series +
-  advice in the detail dialog). **Currently the *inputs* are mocked** — a real SYNLAB draw
-  series, hand-transcribed — so import/extraction is not yet wired. The planned shape:
-  `import` parses an uploaded lab PDF locally, **dedupes by content hash** (re-importing the
-  same file is a no-op), and caches to a small local **SQLite `blood.db`, separate from the
-  ring's `oura.db`**. **Deliberately web-only** — like the DNA explorer it has nothing to do
-  with ring data, does not go through `oura-summary`, and is not mirrored on iOS. When
-  extraction is built, `blood.rs`'s marker model is the reusable brain.
+  advice in the detail dialog). Imports are local:
+  `pdftotext -layout` extracts the text, parsers normalize known SYNLAB/CUF rows, and results
+  are cached by content hash in a small **SQLite `blood.db`, separate from the ring's
+  `oura.db`**. **Deliberately web-only** — like the DNA explorer it has nothing to do
+  with ring data, does not go through `oura-summary`, and is not mirrored on iOS.
 
 ### iOS-only, not yet on web
 
@@ -183,18 +183,15 @@ which is why Oura's own app has no per-night HRV trend either.
   region). It converts distance, pace, run splits, elevation, open-water swims, skin
   temperature (and the illness temperature deviation, as a scaled difference), height and
   weight for display only; everything stays stored in SI. The web dashboard
-  still shows metric only. (Personal runs/swims themselves are iOS-only.)
-
-### The on-device model runtime
-
-iOS builds **LibTorch 2.9.0 with the lite interpreter from source** —
-`apps/ios/spike/build_libtorch_ios.sh` — to match the torch 2.9 that `tools/export_mobile.py`
-exports against. The runtime and the `.ptl` files are gitignored local artifacts, so a fresh
-checkout builds only the model-free flavor.
+  still shows metric only.
+- **Recorded workouts**: GPS runs and open-water swims (`RunRecorder.swift`,
+  `WorkoutStore.swift`, `WorkoutsView.swift`), with ring metrics overlaid.
+- **Home server backup**: encrypted backup to `crates/oura-backup-server`
+  (`BackupManager.swift`, `BackupSettingsView.swift`).
 
 When you close one of these gaps, update this section.
 
-## Ring clock resets → epoch-aware time mapping (all three code paths)
+## Ring clock resets → epoch-aware time mapping (two code paths)
 
 `ring_timestamp` (ds) is a **per-boot relative deciseconds counter**: it resets to ~0
 every time the ring reboots (battery drain, firmware reset). Naively anchoring every ds
@@ -203,15 +200,12 @@ can land months in the past). The fix segments events into boot **epochs** — w
 sync order `(captured_unix, then insertion id)`, split on any large backward jump in ds, then use
 the epoch's on-ring `time_sync` (`ring_timestamp` ↔ UTC) records as authoritative anchors.
 `captured_unix` is only an epoch-selection hint and a fallback for legacy data. This
-lives in **three places that must stay in sync**:
+lives in **two places that must stay in sync**:
 
 - `crates/oura-summary/src/ring_time.rs` — the shared `RingClock`; fixes night/activity/
   movement **dates for both clients** at once.
 - `tools/epoch_time.py` (helper) used by `tools/run_activity_model.py` and
   `tools/run_sleep_model.py` — the **web** on-model session/hypnogram times.
-- `apps/ios/OuraApp/EventStore.swift` (`epochs` / `unixSeconds`) used by
-  `ActivityModel.swift` and `SleepStaging.swift` — the **iOS** on-device model times.
-  iOS must be rebuilt to pick this up.
 
 ## Premature sleep ends → evidence-based model windows
 
@@ -226,8 +220,7 @@ continues. `oura-summary::normalize_bed_periods` repairs the model boundary in t
 Pulse evidence is deliberately gated: each burst needs multiple firmware-accepted heart
 rate estimates, consecutive bursts can be at most 15 minutes apart, and naps or clean
 bedtime ends never use daytime pulse sampling. The resulting canonical `start_ds/end_ds`
-is passed unchanged to the Python SleepNet runner and iOS `SleepStaging`, so both clients
-score the same recovered window. Regression tests include isolated daytime HR, long gaps,
+is passed unchanged to the web's Python sleep runner, and iOS shows the same window. Regression tests include isolated daytime HR, long gaps,
 periodic post-nap sampling, and the extracted Ring 5 brief-wake vector.
 
 The polysomnograph's skin-temperature lane uses only `sleep_temp_event`. Generic
@@ -247,7 +240,7 @@ recovery drain when an existing iOS database contains such a stale cursor.
 
 A from-zero recovery may replay an older boot after the newer boot is already stored.
 If that makes the selected epoch project an event more than six hours beyond its phone
-capture time, all three implementations fall back to the newest globally plausible
+capture time, both implementations fall back to the newest globally plausible
 `time_sync` projection. This prevents replay fragments from fabricating future days.
 
 Incremental pulls key off `sync_state.next_cursor` (deciseconds). After a reboot the

@@ -208,7 +208,7 @@ def run(db, tz, profile):
     epochs = build_epochs(rows)
     unix_s = make_unix_s(epochs)
     # Undated data (an untrustworthy boot clock) belongs to no night or day; mirrors
-    # the shared summary and the iOS IllnessModel.
+    # the shared summary.
     rows = [row for row in rows if is_dated(epochs, row[0], row[3])]
 
     windows = bed_windows(rows, unix_s)
