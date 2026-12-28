@@ -488,7 +488,7 @@ struct Hypnogram: View {
     }
 }
 
-/// Publishes wall-clock updates for live "now" markers without relying on
+/// Publishes wall-clock updates for live "now" cutoffs without relying on
 /// `TimelineView(.everyMinute)`, which can keep serving a stale pre-sleep `ctx.date`
 /// after screen unlock / foreground resume. Refreshes immediately on foreground,
 /// unlock, and system clock/timezone changes, and ticks on each local minute boundary
@@ -562,7 +562,7 @@ final class NowClock: ObservableObject {
 
 /// Re-evaluates `content` with live `Date()` whenever `NowClock.shared` refreshes
 /// (screen unlock, foreground resume, minute tick) OR whenever the enclosing view
-/// re-renders (e.g., new ring sync data), so the "now" marker can never lag behind
+/// re-renders (e.g., new ring sync data), so the "now" cutoff can never lag behind
 /// freshly synced graph data.
 struct LiveClock<Content: View>: View {
     @ObservedObject private var clock = NowClock.shared
@@ -587,25 +587,28 @@ struct MovementRidge: View {
     var body: some View {
         Canvas { ctx, size in
             guard profile.count > 1 else { return }
-            let peak = max(profile.max() ?? 1, 0.5)
-            let n = profile.count
-            func pt(_ i: Int) -> CGPoint {
-                CGPoint(x: size.width * CGFloat(i) / CGFloat(n - 1),
-                        y: size.height * (1 - CGFloat(min(1, profile[i] / peak))))
+            let validNow: Double? = nowFraction.flatMap {
+                $0.isFinite && (0...1).contains($0) && size.width > 0 ? $0 : nil
             }
-            var area = Path(); area.move(to: CGPoint(x: 0, y: size.height))
-            for i in 0..<n { area.addLine(to: pt(i)) }
-            area.addLine(to: CGPoint(x: size.width, y: size.height)); area.closeSubpath()
-            ctx.fill(area, with: .color(Obs.chart.opacity(0.14)))
-            var line = Path(); line.move(to: pt(0))
-            for i in 1..<n { line.addLine(to: pt(i)) }
-            ctx.stroke(line, with: .color(Obs.chart.opacity(0.85)), style: .init(lineWidth: 1.2, lineJoin: .round))
-            if let f = nowFraction, f.isFinite, (0...1).contains(f), size.width > 0 {
-                let x = min(max(0.5, size.width * CGFloat(f)), max(0.5, size.width - 0.5))
-                var nowLine = Path()
-                nowLine.move(to: CGPoint(x: x, y: 0))
-                nowLine.addLine(to: CGPoint(x: x, y: size.height))
-                ctx.stroke(nowLine, with: .color(Obs.good.opacity(0.55)), lineWidth: 1)
+            let clipX: CGFloat? = validNow.map { size.width * CGFloat($0) }
+            if (clipX ?? 1) > 0 {
+                let peak = max(profile.max() ?? 1, 0.5)
+                let n = profile.count
+                func pt(_ i: Int) -> CGPoint {
+                    CGPoint(x: size.width * CGFloat(i) / CGFloat(n - 1),
+                            y: size.height * (1 - CGFloat(min(1, profile[i] / peak))))
+                }
+                var area = Path(); area.move(to: CGPoint(x: 0, y: size.height))
+                for i in 0..<n { area.addLine(to: pt(i)) }
+                area.addLine(to: CGPoint(x: size.width, y: size.height)); area.closeSubpath()
+                var line = Path(); line.move(to: pt(0))
+                for i in 1..<n { line.addLine(to: pt(i)) }
+                var dataCtx = ctx
+                if let clipX {
+                    dataCtx.clip(to: Path(CGRect(x: -2, y: -2, width: clipX + 2, height: size.height + 4)))
+                }
+                dataCtx.fill(area, with: .color(Obs.chart.opacity(0.14)))
+                dataCtx.stroke(line, with: .color(Obs.chart.opacity(0.85)), style: .init(lineWidth: 1.2, lineJoin: .round))
             }
         }
         .frame(height: height)

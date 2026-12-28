@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -231,30 +232,35 @@ fun MovementRidge(
     val colors = Obs.colors
     Canvas(modifier.fillMaxWidth().height(height)) {
         if (profile.size < 2) return@Canvas
-        val peak = max(profile.max(), 0.5)
-        val n = profile.size
-        fun pt(i: Int) = Offset(
-            size.width * i / (n - 1).toFloat(),
-            size.height * (1f - min(1.0, profile[i] / peak).toFloat()),
-        )
+        val validNow = nowFraction?.takeIf { it.isFinite() && it in 0f..1f && size.width > 0f }
+        val clipX = validNow?.let { size.width * it }
+        if (clipX == null || clipX > 0f) {
+            val peak = max(profile.max(), 0.5)
+            val n = profile.size
+            fun pt(i: Int) = Offset(
+                size.width * i / (n - 1).toFloat(),
+                size.height * (1f - min(1.0, profile[i] / peak).toFloat()),
+            )
 
-        val area = Path().apply {
-            moveTo(0f, size.height)
-            for (i in 0 until n) lineTo(pt(i).x, pt(i).y)
-            lineTo(size.width, size.height)
-            close()
-        }
-        drawPath(area, colors.chart.copy(alpha = 0.14f))
-
-        val line = Path().apply {
-            moveTo(pt(0).x, pt(0).y)
-            for (i in 1 until n) lineTo(pt(i).x, pt(i).y)
-        }
-        drawPath(line, colors.chart.copy(alpha = 0.85f), style = Stroke(1.2f, join = StrokeJoin.Round))
-
-        if (nowFraction != null && nowFraction.isFinite() && nowFraction in 0f..1f && size.width > 0f) {
-            val x = (size.width * nowFraction).coerceIn(0.5f, max(0.5f, size.width - 0.5f))
-            drawLine(colors.good.copy(alpha = 0.55f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
+            val area = Path().apply {
+                moveTo(0f, size.height)
+                for (i in 0 until n) lineTo(pt(i).x, pt(i).y)
+                lineTo(size.width, size.height)
+                close()
+            }
+            val line = Path().apply {
+                moveTo(pt(0).x, pt(0).y)
+                for (i in 1 until n) lineTo(pt(i).x, pt(i).y)
+            }
+            if (clipX != null) {
+                clipRect(left = -4f, top = -4f, right = clipX, bottom = size.height + 4f) {
+                    drawPath(area, colors.chart.copy(alpha = 0.14f))
+                    drawPath(line, colors.chart.copy(alpha = 0.85f), style = Stroke(1.2f, join = StrokeJoin.Round))
+                }
+            } else {
+                drawPath(area, colors.chart.copy(alpha = 0.14f))
+                drawPath(line, colors.chart.copy(alpha = 0.85f), style = Stroke(1.2f, join = StrokeJoin.Round))
+            }
         }
     }
 }
