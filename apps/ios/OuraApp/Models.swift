@@ -485,13 +485,21 @@ struct TimedActivityPoint: Identifiable {
 struct WakingActivityTimeline {
     let startHour: Double
     let endHour: Double
+    let nowHour: Double?
     let points: [TimedActivityPoint]
     let startCaption: String
     let endCaption: String
 }
 
 extension Summary {
-    func wakingActivityTimeline(for day: String, now: Date = Date()) -> WakingActivityTimeline {
+    static func dayNowFraction(for day: String, now: Date = Date(), calendar: Calendar = .current) -> Double? {
+        guard day == localDay(now, calendar: calendar) else { return nil }
+        let c = calendar.dateComponents([.hour, .minute], from: now)
+        let minutes = Double(c.hour ?? 0) * 60 + Double(c.minute ?? 0)
+        return min(1, max(0, minutes / (24 * 60)))
+    }
+
+    func wakingActivityTimeline(for day: String, now: Date = Date(), calendar: Calendar = .current) -> WakingActivityTimeline {
         let recentMainSleeps = Array(nights.filter { ($0.in_bed_h ?? 0) >= 3 }.prefix(14))
         let wake = night(forDay: day)?.end.flatMap(clockHour)
             ?? median(recentMainSleeps.compactMap { $0.end.flatMap(clockHour) })
@@ -507,18 +515,25 @@ extension Summary {
             return start < 12 ? start + 24 : start
         }) ?? 23
 
-        let today = localDay(now)
-        let nowHour: Double? = day == today ? {
-            let c = Calendar.current.dateComponents([.hour, .minute], from: now)
-            return Double(c.hour ?? 0) + Double(c.minute ?? 0) / 60
-        }() : nil
+        let today = localDay(now, calendar: calendar)
+        let c = calendar.dateComponents([.hour, .minute], from: now)
+        let clockNow = Double(c.hour ?? 0) + Double(c.minute ?? 0) / 60
+        let sameDayNow: Double? = day == today ? clockNow : nil
         let bed = observedBed ?? hourAfterWake(estimatedBed, wake: wake)
-        let end = min(30, max(wake + 4, bed, nowHour ?? 0))
-        let endIsNow = nowHour.map { $0 > bed } ?? false
+        let end = min(30, max(wake + 4, bed, sameDayNow ?? 0))
+        let endIsNow = sameDayNow.map { $0 > bed } ?? false
+        let candidateNow: Double? = if let sameDayNow {
+            sameDayNow
+        } else if observedBed == nil && nextDay(after: day, calendar: calendar) == today {
+            24 + clockNow
+        } else {
+            nil
+        }
+        let markerNowHour = candidateNow.flatMap { ($0 >= wake && $0 <= end) ? $0 : nil }
 
         let profiles: [(offset: Double, values: [Double])] = [
             (0, activity_profile[day] ?? []),
-            (24, nextDay(after: day).flatMap { activity_profile[$0] } ?? []),
+            (24, nextDay(after: day, calendar: calendar).flatMap { activity_profile[$0] } ?? []),
         ]
         var points: [TimedActivityPoint] = []
         for profile in profiles where profile.values.count > 1 {
@@ -534,6 +549,7 @@ extension Summary {
         return WakingActivityTimeline(
             startHour: wake,
             endHour: end,
+            nowHour: markerNowHour,
             points: points,
             startCaption: "wake \(clockLabel(wake))",
             endCaption: endIsNow
@@ -564,19 +580,19 @@ private func median(_ values: [Double]) -> Double? {
         : sorted[middle]
 }
 
-private func localDay(_ date: Date) -> String {
-    let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
+private func localDay(_ date: Date, calendar: Calendar = .current) -> String {
+    let c = calendar.dateComponents([.year, .month, .day], from: date)
     return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
 }
 
-private func nextDay(after day: String) -> String? {
+private func nextDay(after day: String, calendar: Calendar = .current) -> String? {
     let parts = day.split(separator: "-").compactMap { Int($0) }
     guard parts.count == 3 else { return nil }
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = TimeZone.current
+    var gregorian = Calendar(identifier: .gregorian)
+    gregorian.timeZone = calendar.timeZone
     var c = DateComponents(); c.year = parts[0]; c.month = parts[1]; c.day = parts[2]
-    guard let date = calendar.date(from: c), let next = calendar.date(byAdding: .day, value: 1, to: date) else { return nil }
-    let n = calendar.dateComponents([.year, .month, .day], from: next)
+    guard let date = gregorian.date(from: c), let next = gregorian.date(byAdding: .day, value: 1, to: date) else { return nil }
+    let n = gregorian.dateComponents([.year, .month, .day], from: next)
     return String(format: "%04d-%02d-%02d", n.year ?? 0, n.month ?? 0, n.day ?? 0)
 }
 

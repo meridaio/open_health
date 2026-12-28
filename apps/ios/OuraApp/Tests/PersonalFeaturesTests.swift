@@ -270,4 +270,51 @@ final class PersonalFeaturesTests: XCTestCase {
         let clamped = run(splitMeters: 0)
         XCTAssertEqual(clamped.splits, Int(clamped.distance))
     }
+
+    func testActivityNowMarkerPositions() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        func date(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int) -> Date {
+            cal.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min))!
+        }
+
+        XCTAssertNil(Summary.dayNowFraction(for: "2026-12-26", now: date(2026, 12, 27, 16, 5), calendar: cal))
+        XCTAssertNil(Summary.dayNowFraction(for: "2026-12-28", now: date(2026, 12, 27, 16, 5), calendar: cal))
+        XCTAssertEqual(Summary.dayNowFraction(for: "2026-12-27", now: date(2026, 12, 27, 0, 0), calendar: cal) ?? -1, 0.0, accuracy: 1e-9)
+        XCTAssertEqual(Summary.dayNowFraction(for: "2026-12-27", now: date(2026, 12, 27, 12, 0), calendar: cal) ?? -1, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(Summary.dayNowFraction(for: "2026-12-27", now: date(2026, 12, 27, 16, 5), calendar: cal) ?? -1, (16 * 60 + 5) / 1440.0, accuracy: 1e-9)
+
+        let summary = Summary(nights: [
+            NightRow(ymd: "2026-12-26", start: "23:00", end: "07:00", wake_ymd: "2026-12-27", in_bed_h: 8),
+        ])
+        let midDay = summary.wakingActivityTimeline(for: "2026-12-27", now: date(2026, 12, 27, 16, 5), calendar: cal)
+        XCTAssertEqual(midDay.nowHour ?? -1, 16.0 + 5.0 / 60.0, accuracy: 1e-9)
+
+        let pastBed = summary.wakingActivityTimeline(for: "2026-12-27", now: date(2026, 12, 27, 23, 30), calendar: cal)
+        XCTAssertEqual(pastBed.nowHour ?? -1, 23.5, accuracy: 1e-9)
+        XCTAssertEqual(pastBed.endHour, 23.5, accuracy: 1e-9)
+
+        let beforeWake = summary.wakingActivityTimeline(for: "2026-12-27", now: date(2026, 12, 27, 5, 30), calendar: cal)
+        XCTAssertNil(beforeWake.nowHour)
+
+        let pastDay = summary.wakingActivityTimeline(for: "2026-12-26", now: date(2026, 12, 27, 16, 5), calendar: cal)
+        XCTAssertNil(pastDay.nowHour)
+
+        let lateOwl = Summary(nights: [
+            NightRow(ymd: "2026-12-25", start: "01:00", end: "08:00", wake_ymd: "2026-12-25", in_bed_h: 7),
+        ])
+        let openAfterMidnight = lateOwl.wakingActivityTimeline(for: "2026-12-26", now: date(2026, 12, 27, 0, 30), calendar: cal)
+        XCTAssertEqual(openAfterMidnight.nowHour ?? -1, 24.5, accuracy: 1e-9)
+        XCTAssertEqual(openAfterMidnight.endHour, 25.0, accuracy: 1e-9)
+
+        let afterMidnightPastEnd = lateOwl.wakingActivityTimeline(for: "2026-12-26", now: date(2026, 12, 27, 9, 0), calendar: cal)
+        XCTAssertNil(afterMidnightPastEnd.nowHour)
+        XCTAssertEqual(afterMidnightPastEnd.endHour, 25.0, accuracy: 1e-9)
+
+        let closedAfterMidnight = Summary(nights: [
+            NightRow(ymd: "2026-12-26", start: "01:00", end: "08:00", wake_ymd: "2026-12-26", in_bed_h: 7),
+            NightRow(ymd: "2026-12-25", start: "01:00", end: "08:00", wake_ymd: "2026-12-25", in_bed_h: 7),
+        ])
+        XCTAssertNil(closedAfterMidnight.wakingActivityTimeline(for: "2026-12-26", now: date(2026, 12, 27, 0, 30), calendar: cal).nowHour)
+    }
 }

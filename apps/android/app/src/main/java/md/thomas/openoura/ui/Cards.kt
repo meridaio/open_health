@@ -25,6 +25,7 @@ import md.thomas.openoura.data.Fitness
 import md.thomas.openoura.data.IllnessResult
 import md.thomas.openoura.data.SleepDebtSummary
 import md.thomas.openoura.data.Summary
+import md.thomas.openoura.data.dayNowFraction
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -116,7 +117,11 @@ fun TodayCard(
                     color = colors.ink2,
                 )
             }
-            if (profile.size > 1) MovementRidge(profile, height = 40.dp)
+            if (profile.size > 1) {
+                val now = rememberCurrentDateTime()
+                val nowFraction = dayNowFraction(day, now.toLocalDate().format(Summary.YMD), now.toLocalTime())
+                MovementRidge(profile, height = 40.dp, nowFraction = nowFraction)
+            }
             for (w in sessions.take(2)) SessionRow(w.label, w.durationMin, w.startHM)
         }
     }

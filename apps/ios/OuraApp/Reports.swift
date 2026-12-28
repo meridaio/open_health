@@ -1861,7 +1861,9 @@ struct ActivityReport: View {
         }
 
         Rule("movement across the day")
-        MetProfile(timeline: s.wakingActivityTimeline(for: day))
+        TimelineView(.everyMinute) { ctx in
+            MetProfile(timeline: s.wakingActivityTimeline(for: day, now: ctx.date))
+        }
 
         let bucketMin = prof.isEmpty ? 15.0 : 24.0 * 60.0 / Double(prof.count)
         let activeMin = Double(prof.filter { $0 >= 3 }.count) * bucketMin
@@ -1928,20 +1930,26 @@ private struct MetProfile: View {
                     ctx.stroke(Path { $0.move(to: CGPoint(x: x, y: 0)); $0.addLine(to: CGPoint(x: x, y: size.height)) },
                                with: .color(Obs.trace.opacity(0.2)), lineWidth: 0.5)
                 }
-                guard timeline.points.count > 1 else { return }
-                let peak = max(1, timeline.points.map(\.met).max() ?? 1)
-                func pt(_ point: TimedActivityPoint) -> CGPoint {
-                    CGPoint(x: x(point.hour),
-                            y: 6 + (1 - CGFloat(min(1, point.met / peak))) * (size.height - 12))
+                if timeline.points.count > 1 {
+                    let peak = max(1, timeline.points.map(\.met).max() ?? 1)
+                    func pt(_ point: TimedActivityPoint) -> CGPoint {
+                        CGPoint(x: x(point.hour),
+                                y: 6 + (1 - CGFloat(min(1, point.met / peak))) * (size.height - 12))
+                    }
+                    var line = Path(); line.move(to: pt(timeline.points[0]))
+                    for point in timeline.points.dropFirst() { line.addLine(to: pt(point)) }
+                    var area = line
+                    area.addLine(to: CGPoint(x: x(timeline.points.last!.hour), y: size.height))
+                    area.addLine(to: CGPoint(x: x(timeline.points[0].hour), y: size.height))
+                    area.closeSubpath()
+                    ctx.fill(area, with: .color(Obs.chart.opacity(0.14)))
+                    ctx.stroke(line, with: .color(Obs.chart), lineWidth: 1.3)
                 }
-                var line = Path(); line.move(to: pt(timeline.points[0]))
-                for point in timeline.points.dropFirst() { line.addLine(to: pt(point)) }
-                var area = line
-                area.addLine(to: CGPoint(x: x(timeline.points.last!.hour), y: size.height))
-                area.addLine(to: CGPoint(x: x(timeline.points[0].hour), y: size.height))
-                area.closeSubpath()
-                ctx.fill(area, with: .color(Obs.chart.opacity(0.14)))
-                ctx.stroke(line, with: .color(Obs.chart), lineWidth: 1.3)
+                if let nowHour = timeline.nowHour, size.width > 0 {
+                    let nowX = min(max(0.5, x(nowHour)), max(0.5, size.width - 0.5))
+                    ctx.stroke(Path { $0.move(to: CGPoint(x: nowX, y: 0)); $0.addLine(to: CGPoint(x: nowX, y: size.height)) },
+                               with: .color(Obs.good.opacity(0.55)), lineWidth: 1)
+                }
             }
             .frame(height: 120)
             GeometryReader { g in

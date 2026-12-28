@@ -4,6 +4,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -16,6 +21,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import java.time.LocalDateTime
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -172,13 +179,33 @@ fun Hypnogram(stages: List<Int>, height: Dp = 40.dp, modifier: Modifier = Modifi
     }
 }
 
+/** Returns the current local date-time and refreshes on each minute boundary. */
+@Composable
+internal fun rememberCurrentDateTime(): LocalDateTime {
+    var now by remember { mutableStateOf(LocalDateTime.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val current = LocalDateTime.now()
+            now = current
+            val waitMs = ((60 - current.second) * 1000L - current.nano / 1_000_000L).coerceAtLeast(1000L)
+            delay(waitMs)
+        }
+    }
+    return now
+}
+
 /**
  * Continuous movement ridge from the 96 × 15-min MET-above-rest buckets — the web
  * actogram's ridge, model-free (computed from raw MET). One day's profile.
  */
 @Composable
-fun MovementRidge(profile: List<Double>, height: Dp = 44.dp, modifier: Modifier = Modifier) {
-    val chart = Obs.colors.chart
+fun MovementRidge(
+    profile: List<Double>,
+    height: Dp = 44.dp,
+    nowFraction: Float? = null,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Obs.colors
     Canvas(modifier.fillMaxWidth().height(height)) {
         if (profile.size < 2) return@Canvas
         val peak = max(profile.max(), 0.5)
@@ -194,13 +221,18 @@ fun MovementRidge(profile: List<Double>, height: Dp = 44.dp, modifier: Modifier 
             lineTo(size.width, size.height)
             close()
         }
-        drawPath(area, chart.copy(alpha = 0.14f))
+        drawPath(area, colors.chart.copy(alpha = 0.14f))
 
         val line = Path().apply {
             moveTo(pt(0).x, pt(0).y)
             for (i in 1 until n) lineTo(pt(i).x, pt(i).y)
         }
-        drawPath(line, chart.copy(alpha = 0.85f), style = Stroke(1.2f, join = StrokeJoin.Round))
+        drawPath(line, colors.chart.copy(alpha = 0.85f), style = Stroke(1.2f, join = StrokeJoin.Round))
+
+        if (nowFraction != null && nowFraction.isFinite() && nowFraction in 0f..1f && size.width > 0f) {
+            val x = (size.width * nowFraction).coerceIn(0.5f, max(0.5f, size.width - 0.5f))
+            drawLine(colors.good.copy(alpha = 0.55f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
+        }
     }
 }
 
