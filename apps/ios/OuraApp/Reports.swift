@@ -1713,7 +1713,7 @@ struct SleepReport: View {
                 .buttonStyle(.plain)
                 .disabled(savingBedtime)
 
-                if n.isBedtimeManual || n.raw_start != nil {
+                if n.isBedtimeManual {
                     Button {
                         savingBedtime = true
                         Task {

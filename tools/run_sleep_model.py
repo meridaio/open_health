@@ -156,7 +156,7 @@ def grid_stages(periods, failed, start_ms, end_ms):
     """Paint NSSA epochs onto the summary's 30 s grid from start_ms. A cell takes the
     epoch covering its midpoint (NSSA epochs sit on floor30(bedtime start), so they
     may be offset from start_ms by up to 29 s). Cells outside every ring bedtime
-    (the summary's evidence-based extensions, or the gap of a rejoined split night)
+    (a manual edit past the ring's window, or the gap of a rejoined split night)
     are WAKE, as Oura's own grid fills unstaged epochs (`nan_to_num(…, 4)`); cells of
     a ring bedtime that NSSA could not stage stay 0 (unknown)."""
     n = max(1, -(-(end_ms - start_ms) // EPOCH_MS))
