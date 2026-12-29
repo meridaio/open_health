@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the real OuraApp: shared Rust core via the UniFFI OuraCore.xcframework,
-# SwiftUI "Observatory" UI, real data from the bundled oura.db. Runs on the sim.
+# SwiftUI UI, real data from the bundled oura.db. Runs on the sim.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 REPO="$PWD"

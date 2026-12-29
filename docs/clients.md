@@ -184,9 +184,9 @@ recovery — which is why Oura's own app has no per-night HRV trend either.
   temperature (and the illness temperature deviation, as a scaled difference), height and
   weight for display only; everything stays stored in SI. The web dashboard
   still shows metric only.
-- **Recorded workouts**: GPS runs and open-water swims (`RunRecorder.swift`,
-  `WorkoutStore.swift`, `WorkoutsView.swift`), with ring metrics overlaid. They are not exported to
-  Apple Health.
+- **Recorded workouts**: GPS runs and manually logged swims (`RunRecorder.swift`,
+  `WorkoutStore.swift`, `WorkoutsView.swift`), with ring metrics overlaid. They are not
+  exported to Apple Health.
 - **Home server backup**: encrypted backup to `crates/oura-backup-server`
   (`BackupManager.swift`, `BackupSettingsView.swift`).
 
