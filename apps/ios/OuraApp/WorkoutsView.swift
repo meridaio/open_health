@@ -475,11 +475,6 @@ struct RunRecorderView: View {
             Text("Indoor run")
                 .font(Obs.serif(18))
                 .foregroundStyle(Obs.ink)
-            Text("Records your time without GPS. Add the treadmill's distance when you finish.")
-                .font(Obs.mono(12))
-                .foregroundStyle(Obs.muted)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity)
         .obsCard()
