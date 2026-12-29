@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-export PERSONAL_BUNDLE_ID="${PERSONAL_BUNDLE_ID:-dev.meridaio.openoura}"
+export PERSONAL_BUNDLE_ID="${PERSONAL_BUNDLE_ID:-io.merida.openoura}"
 export PERSONAL_TEAM_ID="${PERSONAL_TEAM_ID:-}"
 
 echo "==> Generating OuraApp.xcodeproj"
