@@ -8,44 +8,29 @@ import MapKit
 
 struct WorkoutsHomeSection: View {
     let workouts: [PersonalWorkout]
-    let onLogSwim: () -> Void
     let onOpenAll: () -> Void
     let onSelect: (PersonalWorkout) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Runs and swims").font(Obs.prose(17, .semibold)).foregroundStyle(Obs.ink)
-                Spacer()
-                Button(action: onLogSwim) {
-                    Label("Log swim", systemImage: "figure.pool.swim")
-                        .font(Obs.prose(14, .medium)).foregroundStyle(Obs.ink)
+            Text("Workouts").font(Obs.prose(17, .semibold)).foregroundStyle(Obs.ink)
+            VStack(spacing: 0) {
+                ForEach(workouts.prefix(3)) { workout in
+                    Button { onSelect(workout) } label: { WorkoutListRow(workout: workout) }
+                        .buttonStyle(.plain)
+                    Rectangle().fill(Obs.rule).frame(height: 1)
                 }
-                .glassButton()
-            }
-            if workouts.isEmpty {
-                Text("No workouts yet. The run button below starts one.")
-                    .font(Obs.prose(14)).foregroundStyle(Obs.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(workouts.prefix(3)) { workout in
-                        Button { onSelect(workout) } label: { WorkoutListRow(workout: workout) }
-                            .buttonStyle(.plain)
-                        Rectangle().fill(Obs.rule).frame(height: 1)
+                Button(action: onOpenAll) {
+                    HStack {
+                        Text("All workouts").font(Obs.prose(15)).foregroundStyle(Obs.ink)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold)).foregroundStyle(Obs.trace)
                     }
-                    Button(action: onOpenAll) {
-                        HStack {
-                            Text("All workouts").font(Obs.prose(15)).foregroundStyle(Obs.ink)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold)).foregroundStyle(Obs.trace)
-                        }
-                        .padding(.top, 12)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
+                    .padding(.top, 12)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
         }
         .obsCard()
@@ -99,92 +84,95 @@ struct WorkoutListRow: View {
 }
 
 struct WorkoutsListView: View {
+    let onStartRun: () -> Void
+    let onLogSwim: () -> Void
     @State private var filter: WorkoutSport? = nil
     @State private var workouts: [PersonalWorkout] = []
-    @State private var showRunRecorder = false
-    @State private var showSwimSheet = false
 
     private func reload() {
         workouts = WorkoutStore.shared.list(sport: filter, limit: 500)
     }
 
+    private var emptyTitle: String {
+        switch filter {
+        case .run: return "No runs yet"
+        case .swim: return "No swims yet"
+        case nil: return "No workouts yet"
+        }
+    }
+
     var body: some View {
-        ZStack {
-            Obs.canvas.ignoresSafeArea()
-            VStack(spacing: 0) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 12) {
+                    Button(action: onStartRun) {
+                        ActionLabel(title: "Start run", icon: "figure.run", prominent: true)
+                    }
+                    .glassButton(prominent: true)
+
+                    Button(action: onLogSwim) {
+                        ActionLabel(title: "Log swim", icon: "figure.pool.swim")
+                    }
+                    .glassButton()
+                }
+
                 Picker("Filter", selection: $filter) {
                     Text("All").tag(WorkoutSport?.none)
                     Text("Runs").tag(WorkoutSport?.some(.run))
                     Text("Swims").tag(WorkoutSport?.some(.swim))
                 }
                 .pickerStyle(.segmented)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
                 .onChange(of: filter) { _, _ in reload() }
 
                 if workouts.isEmpty {
-                    Spacer()
                     VStack(spacing: 10) {
-                        Image(systemName: "figure.run")
+                        Image(systemName: filter == .swim ? "figure.pool.swim" : "figure.run")
                             .font(.system(size: 28))
                             .foregroundStyle(Obs.muted)
-                        Text("No workouts recorded yet")
-                            .font(Obs.serif(18))
+                        Text(emptyTitle)
+                            .font(Obs.prose(17, .semibold))
                             .foregroundStyle(Obs.ink)
                         Text("Record a run or log a swim after stepping out of the pool.")
-                            .font(Obs.mono(12))
+                            .font(Obs.prose(14))
                             .foregroundStyle(Obs.muted)
                             .multilineTextAlignment(.center)
-                            .padding(.horizontal, 36)
                     }
-                    Spacer()
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+                    .obsCard()
                 } else {
-                    List {
+                    VStack(spacing: 0) {
                         ForEach(workouts) { w in
                             NavigationLink(value: AppRoute.workoutDetail(w)) {
                                 WorkoutListRow(workout: w)
                             }
-                            .listRowBackground(Obs.panel)
-                        }
-                        .onDelete { offsets in
-                            for i in offsets {
-                                try? WorkoutStore.shared.delete(id: workouts[i].id)
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    try? WorkoutStore.shared.delete(id: w.id)
+                                    reload()
+                                } label: {
+                                    Label("Delete workout", systemImage: "trash")
+                                }
                             }
-                            reload()
+                            if w.id != workouts.last?.id {
+                                Rectangle().fill(Obs.rule).frame(height: 1)
+                            }
                         }
                     }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
+                    .obsCard()
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 32)
         }
-        .navigationTitle("Runs & Swims")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button { showRunRecorder = true } label: {
-                        Label("Start run", systemImage: "figure.run")
-                    }
-                    Button { showSwimSheet = true } label: {
-                        Label("Log swim", systemImage: "figure.pool.swim")
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .foregroundStyle(Obs.ink)
-                }
-            }
-        }
+        .background(Obs.canvas)
+        .navigationTitle("Workouts")
+        .toolbarTitleDisplayMode(.inlineLarge)
         .onAppear(perform: reload)
         .onReceive(NotificationCenter.default.publisher(for: WorkoutStore.didChangeNotification)) { _ in
             reload()
-        }
-        .fullScreenCover(isPresented: $showRunRecorder) {
-            RunRecorderView()
-        }
-        .sheet(isPresented: $showSwimSheet) {
-            SwimLogSheet()
         }
     }
 }
@@ -566,11 +554,13 @@ struct SwimLogSheet: View {
 
 struct WorkoutDetailView: View {
     let workout: PersonalWorkout
+    @Environment(\.dismiss) private var dismiss
     @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
     @State private var points: [RoutePoint] = []
     @State private var ringMetrics: RingWorkoutMetrics?
     @State private var loadingRing = false
     @State private var gpxShareURL: URL?
+    @State private var confirmDelete = false
 
     var body: some View {
         ScrollView {
@@ -702,6 +692,23 @@ struct WorkoutDetailView: View {
         .background(Obs.canvas)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(role: .destructive) { confirmDelete = true } label: {
+                    Image(systemName: "trash").foregroundStyle(Obs.ink)
+                }
+                .accessibilityLabel("Delete workout")
+            }
+        }
+        .alert("Delete this workout?", isPresented: $confirmDelete) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) {
+                try? WorkoutStore.shared.delete(id: workout.id)
+                dismiss()
+            }
+        } message: {
+            Text("This removes the recorded workout from this iPhone.")
+        }
         .onAppear {
             points = WorkoutStore.shared.routePoints(workoutId: workout.id)
             loadRingMetrics()

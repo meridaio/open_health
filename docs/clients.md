@@ -94,10 +94,10 @@ a nap doesn't shadow the real sleep.
 - **Home layout**: same day-unit model everywhere, but iOS has its own look (a day or night sky,
   translucent panels, native Liquid Glass controls) while the web uses its teal/card theme. The letter
   grades and their colors are the same in both. Match
-  *data/features*, not pixel-for-pixel layout. iOS has Today, Sleep and Ring tabs plus a run button, and pushes detail views on each
+  *data/features*, not pixel-for-pixel layout. iOS has Today, Sleep, Workouts and Ring tabs, and pushes detail views on each
   tab's `NavigationStack`, the web uses stacked `<dialog>`s.
-- **Ring battery**: both mark it low under 20%. iOS shows it on the Ring tab, adds a button for
-  it on the home while it is low, and turns it red under 10%; the web shows a percentage in the toolbar.
+- **Ring battery**: both mark it low under 20%. iOS shows it on the Ring tab and as a ring
+  around the home's top-right sync button, turning red under 10%; the web shows a percentage in the toolbar.
 - **Day and night**: iOS switches between its day and night looks at local sunrise and sunset
   (`Sky.swift`), whatever the phone's dark mode says. It uses the last known location once location
   is allowed for runs, and 7:00 to 19:00 without one. The web follows the browser's light/dark setting.

@@ -8,10 +8,8 @@ struct HomeView: View {
     let open: (AppRoute) -> Void
     let onProfile: () -> Void
     let onRing: () -> Void
-    let onLogSwim: () -> Void
+    let onWorkouts: () -> Void
     @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
-
-    private var batteryLow: Bool { (s.device?.battery_pct ?? 100) < Obs.batteryLow }
 
     var body: some View {
         ScrollView {
@@ -29,9 +27,11 @@ struct HomeView: View {
                         activityCard(day)
                     }
                 }
-                WorkoutsHomeSection(workouts: workouts, onLogSwim: onLogSwim,
-                                    onOpenAll: { open(.allWorkouts) },
-                                    onSelect: { open(.workoutDetail($0)) })
+                if !workouts.isEmpty {
+                    WorkoutsHomeSection(workouts: workouts,
+                                        onOpenAll: onWorkouts,
+                                        onSelect: { open(.workoutDetail($0)) })
+                }
                 if s.error == nil, !s.days.isEmpty { allDays }
                 clockWarnings
             }
@@ -40,15 +40,12 @@ struct HomeView: View {
         .navigationTitle("Tracen")
         .toolbarTitleDisplayMode(.inlineLarge)
         .toolbar {
-            // Only when there is something to say; the Ring tab has the rest.
-            if ring.busy || batteryLow {
-                ToolbarItem(placement: .topBarTrailing) {
-                    SyncIndicatorButton(ring: ring, batteryPct: s.device?.battery_pct, action: onRing)
-                }
-            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button(action: onProfile) { Image(systemName: "person").foregroundStyle(Obs.ink) }
                     .accessibilityLabel("Profile")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                SyncIndicatorButton(ring: ring, batteryPct: s.device?.battery_pct, action: onRing)
             }
         }
     }

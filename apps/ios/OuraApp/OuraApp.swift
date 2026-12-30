@@ -644,8 +644,8 @@ struct DiagnosticsShare: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
-/// Opens the Ring tab. On the home only while syncing or when the battery is low: the arrows
-/// turn during a sync, and the ring around them is its battery level as of the last one.
+/// Opens the Ring tab and is the home's sync indicator: the arrows turn during a sync,
+/// and the ring around them is its battery level as of the last one.
 struct SyncIndicatorButton: View {
     @ObservedObject var ring: RingSync
     let batteryPct: Int?
@@ -695,14 +695,13 @@ struct SyncIndicatorButton: View {
 enum AppRoute: Hashable {
     case dayReport(ReportSel)
     case allDays
-    case allWorkouts
     case workoutDetail(PersonalWorkout)
     case sleepDebt
     case vital(VitalKind)
     case readiness
 }
 
-enum AppTab: Hashable { case today, sleep, ring, run }
+enum AppTab: Hashable { case today, sleep, workouts, ring }
 
 // ── root ─────────────────────────────────────────────────────────────────────
 struct RootView: View {
@@ -718,7 +717,8 @@ struct RootView: View {
         let args = CommandLine.arguments
         if args.contains("-openSync") { tab = .ring }
         if args.contains("-openSleep") { tab = .sleep }
-        if args.contains("-openRun") { tab = .run }
+        if args.contains("-openWorkouts") { tab = .workouts }
+        if args.contains("-openRun") { tab = .workouts; showRunRecorder = true }
         if args.contains("-openReadiness") { push(.readiness) }
         if args.contains("-openAllDays") { push(.allDays) }
         if let index = args.firstIndex(of: "-openDay"), index + 1 < args.count {
@@ -744,10 +744,6 @@ struct RootView: View {
         tabs
         .tint(Obs.ink)
         .preferredColorScheme(sky.isDay ? .light : .dark)
-        .onChange(of: tab) { previous, selected in
-            // The run button sits in the tab bar but opens the recorder over whatever was showing.
-            if selected == .run { tab = previous; showRunRecorder = true }
-        }
         .fullScreenCover(isPresented: $showRunRecorder) { RunRecorderView() }
         .sheet(isPresented: $showSwimLog) { SwimLogSheet() }
         .onAppear(perform: applyLaunchArguments)
@@ -779,21 +775,20 @@ struct RootView: View {
         }
     }
 
-    /// iOS 26 sets the run button apart from the three tabs; before that it is a fourth one.
     @ViewBuilder private var tabs: some View {
-        if #available(iOS 26.0, *) {
+        if #available(iOS 18.0, *) {
             TabView(selection: $tab) {
                 Tab("Today", systemImage: "heart", value: AppTab.today) { todayTab }
                 Tab("Sleep", systemImage: "moon", value: AppTab.sleep) { sleepTab }
+                Tab("Workouts", systemImage: "figure.run", value: AppTab.workouts) { workoutsTab }
                 Tab("Ring", systemImage: "arrow.triangle.2.circlepath", value: AppTab.ring) { ringTab }
-                Tab("Start run", systemImage: "figure.run", value: AppTab.run, role: .search) { Obs.canvas }
             }
         } else {
             TabView(selection: $tab) {
                 todayTab.tabItem { Label("Today", systemImage: "heart") }.tag(AppTab.today)
                 sleepTab.tabItem { Label("Sleep", systemImage: "moon") }.tag(AppTab.sleep)
+                workoutsTab.tabItem { Label("Workouts", systemImage: "figure.run") }.tag(AppTab.workouts)
                 ringTab.tabItem { Label("Ring", systemImage: "arrow.triangle.2.circlepath") }.tag(AppTab.ring)
-                Obs.canvas.tabItem { Label("Run", systemImage: "figure.run") }.tag(AppTab.run)
             }
         }
     }
@@ -805,7 +800,7 @@ struct RootView: View {
                 if let s {
                     HomeView(s: s, ring: ring, workouts: personalWorkouts, open: push,
                              onProfile: { showProfile = true }, onRing: { tab = .ring },
-                             onLogSwim: { showSwimLog = true })
+                             onWorkouts: { tab = .workouts })
                 } else {
                     VStack(spacing: 14) {
                         ProgressView().tint(Obs.ink)
@@ -840,6 +835,14 @@ struct RootView: View {
         }
     }
 
+    private var workoutsTab: some View {
+        NavigationStack {
+            WorkoutsListView(onStartRun: { showRunRecorder = true },
+                             onLogSwim: { showSwimLog = true })
+                .navigationDestination(for: AppRoute.self) { destinationView(for: $0) }
+        }
+    }
+
     private var ringTab: some View {
         SyncView(ring: ring, summary: s, onSynced: refreshAfterSync, onReset: resetAndReload)
     }
@@ -859,8 +862,6 @@ struct RootView: View {
             } else {
                 loadingDestination
             }
-        case .allWorkouts:
-            WorkoutsListView()
         case .workoutDetail(let w):
             WorkoutDetailView(workout: w)
         case .readiness:
