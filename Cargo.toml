@@ -5,6 +5,7 @@ members = [
     "crates/oura-core",
     "crates/oura-summary",
     "crates/oura-dna",
+    "crates/oura-sleep",
     "crates/oura-backup-server",
 ]
 

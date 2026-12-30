@@ -71,7 +71,8 @@ pub struct NightInput {
     pub efficiency_pct: Option<f64>,
     pub onset_latency_min: Option<f64>,
     pub waso_min: Option<f64>,
-    pub awakenings: Option<f64>,
+    /// Awakenings longer than 5 minutes after first falling asleep.
+    pub long_awakenings: Option<f64>,
     pub deep_pct: Option<f64>,
     pub rem_pct: Option<f64>,
     /// Lowest resting HR of the night, with the wearer's own baseline mean/SD.
@@ -177,18 +178,19 @@ pub fn score_night(input: NightInput) -> Value {
     }
 
     // ── sleep onset latency (Ohayon 2017) ───────────────────────────────────────
-    // <=15 min appropriate for adults, 16-30 uncertain, >60 inappropriate.
+    // Up to 30 min is appropriate at every age; 46-60 min is inappropriate below 65 and
+    // over 60 min at any age.
     if let Some(latency) = input.onset_latency_min {
         components.push(Component {
             key: "onset_latency",
             score: curve(
                 latency,
-                &[(0.0, 100.0), (15.0, 100.0), (30.0, 70.0), (45.0, 40.0), (60.0, 20.0), (120.0, 0.0)],
+                &[(0.0, 100.0), (15.0, 100.0), (30.0, 90.0), (45.0, 45.0), (60.0, 15.0), (120.0, 0.0)],
             ),
             weight: 0.10,
             detail: json!({
                 "value_min": latency.round(),
-                "appropriate_at_or_below": 15,
+                "appropriate_at_or_below": 30,
                 "source": "Ohayon 2017 (NSF quality)",
             }),
         });
@@ -220,18 +222,18 @@ pub fn score_night(input: NightInput) -> Value {
     }
 
     // ── awakenings (Ohayon 2017) ────────────────────────────────────────────────
-    // The paper counts awakenings LONGER THAN 5 MINUTES (<=1 appropriate for 18-64).
-    // A hypnogram-derived count includes brief arousals the paper would not have
-    // counted, so this is scored leniently and weighted low — an honest mismatch, not
-    // a hidden one.
-    if let Some(awakenings) = input.awakenings {
+    // Only awakenings LONGER THAN 5 MINUTES count, as in the paper: at most one is
+    // appropriate (two from age 65) and four or more are inappropriate.
+    if let Some(awakenings) = input.long_awakenings {
+        let appropriate = if input.age >= 65.0 { 2.0 } else { 1.0 };
         components.push(Component {
             key: "awakenings",
-            score: curve(awakenings, &[(0.0, 100.0), (2.0, 95.0), (5.0, 75.0), (10.0, 45.0), (20.0, 10.0)]),
+            score: curve(awakenings, &[(0.0, 100.0), (appropriate, 95.0), (4.0, 25.0), (6.0, 0.0)]),
             weight: 0.05,
             detail: json!({
                 "value": awakenings,
-                "note": "hypnogram arousals; Ohayon counts only awakenings >5 min",
+                "appropriate_at_or_below": appropriate,
+                "note": "awakenings longer than 5 minutes",
                 "source": "Ohayon 2017 (NSF quality)",
             }),
         });
@@ -351,7 +353,7 @@ mod tests {
             efficiency_pct: Some(92.0),
             onset_latency_min: Some(12.0),
             waso_min: Some(15.0),
-            awakenings: Some(1.0),
+            long_awakenings: Some(1.0),
             deep_pct: Some(18.0),
             rem_pct: Some(22.0),
             ..Default::default()
@@ -366,7 +368,7 @@ mod tests {
             efficiency_pct: Some(66.0),
             onset_latency_min: Some(55.0),
             waso_min: Some(90.0),
-            awakenings: Some(12.0),
+            long_awakenings: Some(5.0),
             deep_pct: Some(5.0),
             rem_pct: Some(8.0),
             ..Default::default()

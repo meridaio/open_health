@@ -24,7 +24,8 @@ feature ↔ feature map) and apply it where it belongs:
   `OuraApp.swift`**.
 - **New visualization/UI** → do it in **both**.
 - **New model** → web only: wire a `tools/run_*_model.py` into `PythonRunner`. The iOS app
-  runs no ML models by design; don't add a model runtime to it.
+  has no model runtime by design; don't add one. (Our own sleep stager, `crates/oura-sleep`, is
+  plain Rust inside `oura-summary`, so both clients get it without one.)
 
 Some logic is deliberately duplicated (sleep metrics, autonomic-by-stage, day pairing,
 the ring-clock epoch mapping). `docs/clients.md` lists every such pair.
