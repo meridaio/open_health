@@ -30,7 +30,7 @@ final class HealthExport: ObservableObject {
     @Published var status: String = ""
 
     private let store = HKHealthStore()
-    private let queue = DispatchQueue(label: "md.thomas.openoura.health", qos: .utility)
+    private let queue = DispatchQueue(label: "io.merida.openoura.health", qos: .utility)
     private var pushing = false
 
     private init() {

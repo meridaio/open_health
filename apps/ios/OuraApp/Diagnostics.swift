@@ -22,7 +22,7 @@ final class DiagStore: NSObject, ObservableObject, @unchecked Sendable {
     }
     @Published private(set) var incidents: [Incident] = []
     @Published private(set) var sessions: [Incident] = []
-    private let queue = DispatchQueue(label: "md.thomas.openoura.diag", qos: .utility)
+    private let queue = DispatchQueue(label: "io.merida.openoura.diag", qos: .utility)
     private let pendingLock = NSLock()
     private var pending = 0
     private var dropped = 0

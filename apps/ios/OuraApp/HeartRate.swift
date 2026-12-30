@@ -289,15 +289,13 @@ private struct HourlyRangeChart: View {
                         ctx.stroke(tick, with: .color(tint), lineWidth: isSelected ? 2 : 1.4)
                     }
                 }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { g in
-                            let i = Int(g.location.x / max(slotWidth, 0.001))
-                            guard slots.indices.contains(i) else { return }
-                            selected = byHour[slots[i]]
-                        }
-                )
+                .overlay {
+                    ChartScrub(onMove: { x in
+                        let i = Int(x / max(slotWidth, 0.001))
+                        guard slots.indices.contains(i) else { return }
+                        selected = byHour[slots[i]]
+                    }, tapSelects: true)
+                }
                 .accessibilityLabel("Hourly heart rate band, \(bars.count) hours with data")
             }
         }

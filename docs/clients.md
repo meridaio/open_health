@@ -8,7 +8,7 @@ add or change a feature, you almost always have to touch **both**. This is the m
 | --- | --- | --- |
 | Where | `dashboard/web/` (vanilla HTML/CSS/JS) served by `crates/oura-cli/src/dashboard.rs` | `apps/ios/OuraApp/` (SwiftUI) on `crates/oura-core` (UniFFI) |
 | Entry | `oura dashboard` → `http://127.0.0.1:8090` | `apps/ios/OuraApp/build_run.sh` |
-| Render code | `app.js`, `styles.css`, `index.html` | `OuraApp.swift`, `Reports.swift`, `Components.swift`, `Theme.swift` |
+| Render code | `app.js`, `styles.css`, `index.html` | `OuraApp.swift`, `RingKey.swift`, `ChartScrub.swift`, `Reports.swift`, `Components.swift`, `Theme.swift` |
 | Models run via | Python torch runners (`tools/run_*_model.py`) | none, by design (see "Web-only" below) |
 
 ## The one shared brain: `crates/oura-summary`
@@ -42,8 +42,8 @@ metric there once and both clients receive it in the JSON.
 | **Full-page sleep report** (polysomnograph + clinical metrics + interpretation) | `openDayPage`→`sleepReport`, `polysomnograph`, `hypnoSvg` | `DayReportView`→`SleepReport`, `Polysomnograph` (Reports.swift) | `nights[].{stages_full,series,metrics}` | our own (`crates/oura-sleep`) |
 | **Sleep debt** (14-day card + cumulative debt / total sleep detail) | `renderSleepDebt`→`openSleepDebt` | `SleepDebtCard`→`SleepDebtDetail` | `sleep_debt`, grouped by wake date including naps | same as the sleep report |
 | **Full-page activity report** (24h MET profile + intensity metrics) | `openDayPage`→`activityReport`, `metProfileSvg` | `DayReportView`→`ActivityReport`, `MetProfile` (Reports.swift) | `activity_profile`, `activity_daily` (web also `activity`) | — (detected sessions are web-only) |
-| **Sleep stages from our own model** (source, confidence, agreement with Oura) | `sleepSection` note | `NightRow.stagingNote` | `nights[].{staging_source,staging_confidence_pct,staging_reference}` | `crates/oura-sleep` (shared Rust, no runner) |
-| **Sleep score** with its parts | `sleepScoreCard` | `SleepScoreCard` | `nights[].sleep_score` | — |
+| **Sleep stages**: one chart in 5-minute blocks, with the night's average confidence in the closing summary | `sleepSection` stage lane, `sleepInterpretation` | `Polysomnograph` stage lane, `SleepReport.findings` | `nights[].{stages_5min,staging_confidence_pct}` | `crates/oura-sleep` (shared Rust, no runner) |
+| **Sleep score** with its parts, and the number on the home's sleep card | `sleepScoreCard`, `dayCard` | `SleepScoreCard`, `TodayCard` | `nights[].sleep_score` | — |
 | Stage breakdown | `stageBar` | `StageBreakdown` | `nights[].{deep,light,rem,wake}_pct` | same as the sleep report |
 | **Autonomic recovery by stage** (mean HR/HRV in deep/light/REM) | `sleepReport` autonomic grid | `SleepReport` `autonomicGrid` | `nights[].autonomic` | — (needs a hypnogram) |
 | **Cardiovascular age** | `renderCardio` | not on iOS | `cardio` | CVA |
@@ -53,7 +53,7 @@ metric there once and both clients receive it in the JSON.
 | **Symptom radar** | `renderIllness` | symptom radar section | `symptoms`; web prefers `illness` when present | Web: illness model · iOS: model-free |
 | Steps / active calories / **distance** | activity report stats | activity day stats | `activity_daily` (incl. `distance_m`) | — |
 | Previous days browser | `openDaysBrowser` → `openDayPage` | `AllDaysView` → `DayDetailView` | day keys | — |
-| Device & data health | `renderDevice` | device section | `device`, `streams` | — |
+| Device & data health | `renderDevice` | `SyncView` device section and history line (the "Your ring" sheet, not the home) | `device`, `streams` | — |
 
 ## The day is one unit — pair night + activity by *wake date*
 
@@ -76,8 +76,11 @@ a nap doesn't shadow the real sleep.
   paper, hairlines, serif titles) while the web still uses its own teal/card theme. Match
   *data/features*, not pixel-for-pixel layout. iOS pushes detail views on a `NavigationStack`
   (with swipe-to-go-back, keeping forms and sync as sheets), the web uses stacked `<dialog>`s.
+- **Ring battery**: both mark it low under 20%. iOS draws it as a ring around the home's sync
+  button and turns it red under 10%; the web shows a percentage in the toolbar.
 - **Chart scrubbers**: web has a hover crosshair; iOS uses touch scrubbers on both the sleep
-  (`Polysomnograph`) and activity (`MetProfile`) charts — same idea, adapted to the input.
+  (`Polysomnograph`) and activity (`MetProfile`) charts — same idea, adapted to the input. On iOS a sideways drag or a short hold
+  scrubs and a vertical swipe scrolls the page (`ChartScrub`).
 - **BLE sync**: iOS syncs **natively** — `RingSync.swift` (CoreBluetooth `BLETransport`)
   drives the Rust `RingSession` FFI (`oura-core`) to authenticate + drain into a writable DB.
   The web dashboard has **no** BLE; it reads a DB produced by the desktop `oura sync`. Both
@@ -96,7 +99,8 @@ a nap doesn't shadow the real sleep.
 `oura-summary` stages every night that has enough pulse with our own model
 (`crates/oura-sleep`, see [open-sleep-staging.md](algorithms/open-sleep-staging.md)), so the web and
 iOS get the same `stages_full` with `staging_source: "open_sleep"`. Both show it verbatim: neither
-client smooths or refines it. Oura's stages, where present, only feed `staging_reference`.
+client smooths or refines it. Oura's stages, where present, only feed `staging_reference`,
+which neither client shows.
 
 ## Sleep metrics: two code paths, one algorithm — keep them in sync
 
