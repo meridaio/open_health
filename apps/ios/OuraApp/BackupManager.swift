@@ -26,7 +26,10 @@ struct BackupServerConfig: Equatable {
     /// `oura-backup-server init` or `oura-backup-server print-pairing`.
     static func parse(pairingURI raw: String, autoBackupOnWifi: Bool = true) -> BackupServerConfig? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let comps = URLComponents(string: trimmed),
+        // A double-pasted URI would otherwise parse: its second copy supplies clean values
+        // for every key, hiding the garbled join.
+        guard trimmed.lowercased().components(separatedBy: "ourabackup://").count == 2,
+              let comps = URLComponents(string: trimmed),
               comps.scheme?.lowercased() == "ourabackup",
               let items = comps.queryItems else { return nil }
         let dict = Dictionary(
@@ -46,7 +49,6 @@ struct BackupServerConfig: Equatable {
               token.count >= 32,
               !token.contains(where: { $0.isWhitespace }) else { return nil }
         let pin = (dict["pin"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        // Guard against double-pasted URI concatenating another URI onto pin or token.
         if !pin.isEmpty && (pin.count != 64 || !pin.allSatisfy({ $0.isHexDigit })) {
             return nil
         }

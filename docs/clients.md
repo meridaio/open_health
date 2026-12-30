@@ -208,26 +208,28 @@ lives in **two places that must stay in sync**:
 - `tools/epoch_time.py` (helper) used by `tools/run_activity_model.py` and
   `tools/run_sleep_model.py` — the **web** on-model session/hypnogram times.
 
-## Premature sleep ends → evidence-based model windows
+## Sleep windows follow the ring
 
-The ring can close a raw `bedtime_period` during a brief awakening even though sleep
-continues. `oura-summary::normalize_bed_periods` repairs the model boundary in two stages:
+A night starts and ends where the ring's own `bedtime_period` says it does.
+`oura-summary::normalize_bed_periods` only joins periods at most an hour apart, since a
+brief awakening can split one night into two records. Sensor packets after the ring's end
+never extend it: the ring keeps sampling pulse, SpO₂ and temperature on someone who is up,
+and an earlier heuristic that treated them as sleep ran nights up to three hours past the
+real wake-up. The trade-off is that a night the ring closes too early stays short until
+the user corrects it with the bedtime editor.
 
-- explicit sleep-only ACM, temperature, and SpO₂ packets can extend a raw end by up to
-  three hours;
-- when a long sleep already has at least 30 minutes of that explicit premature-end
-  evidence, continuous accepted HR/IBI bursts may carry the candidate window farther.
+`beds_from_sleep_signal` still recovers a night the ring staged itself, or one it never
+declared or only marked with a period under an hour. A signal-only recovery never
+competes with a declared period of an hour or more.
 
-Pulse evidence is deliberately gated: each burst needs multiple firmware-accepted heart
-rate estimates, consecutive bursts can be at most 15 minutes apart, and naps or clean
-bedtime ends never use daytime pulse sampling. The resulting canonical `start_ds/end_ds`
-is passed unchanged to the web's Python sleep runner, and iOS shows the same window. Regression tests include isolated daytime HR, long gaps,
-periodic post-nap sampling, and the extracted Ring 5 brief-wake vector.
+The resulting `start_ds/end_ds` is passed unchanged to the web's Python runners. Manual edits
+(`bedtime_overrides.json`) apply on top, and both clients offer "reset" only on an edited
+night, since an unedited one already shows the ring's window.
 
 The polysomnograph's skin-temperature lane uses only `sleep_temp_event`. Generic
 `temp_event` contains multiple device/ambient channels and must never be flattened into
 the nocturnal skin-temperature series. `nights[].series.temp_span` records the actual
-coverage inside an extended sleep window, so iOS and web leave a visible gap after the
+coverage inside the sleep window, so iOS and web leave a visible gap after the
 last trustworthy sample instead of stretching or inventing a temperature collapse.
 
 ## Ring 5 extended history sync
@@ -269,5 +271,5 @@ sleep-stage handler. Its newer feature-gated stateless bedtime detector instead 
 ring bedtime events and derives periods from feature-session, state-change, motion,
 temperature, time-sync, and alert events at one-minute resolution. That detector's
 dynamically delivered model is not embedded in their APK. The shared summary therefore
-keeps the raw ring bounds alongside locally adjusted bounds, and only adjusts an end
-when adjacent bedtime segments or sleep-only sensor evidence support it.
+keeps the raw ring bounds alongside manually edited bounds, and otherwise only joins
+adjacent bedtime segments.
