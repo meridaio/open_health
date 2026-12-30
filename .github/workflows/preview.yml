@@ -1,0 +1,67 @@
+name: preview
+on:
+  push:
+    branches: [claude/project-thread-oavq6n]
+permissions:
+  contents: read
+jobs:
+  shots:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: preview-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('crates/**') }}
+          restore-keys: |
+            preview-
+            ios-rust-
+      - run: |
+          sudo systemsetup -settimezone America/New_York || true
+          brew install xcodegen
+          bash apps/ios/build-xcframework.sh
+      - name: build and test
+        working-directory: apps/ios/OuraApp
+        run: |
+          set -o pipefail
+          xcodegen generate
+          SIM=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(v["udid"] for k,vs in d["devices"].items() if "iOS-26" in k for v in vs if v["name"] in ("iPhone 17","iPhone 17 Pro")))')
+          echo "SIM=$SIM" >> $GITHUB_ENV
+          xcodebuild test -project OuraApp.xcodeproj -scheme OuraApp -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath /tmp/dd CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E "error:|warning: .*(OuraApp/|unused|never)|Test Case.*failed|Executed|\*\*" | sort -u
+      - name: screenshots
+        if: always()
+        working-directory: apps/ios/OuraApp
+        run: |
+          cp ../../../.github/qa/Shadow.swift .
+          sed -i '' 's/isPaired = Keychain.loadKey() != nil/isPaired = true/; s/let paired = Keychain.loadKey() != nil/let paired = true/' RingSync.swift
+          xcodegen generate
+          xcodebuild build -project OuraApp.xcodeproj -scheme OuraApp -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath /tmp/dd CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E "error:|\*\*" | sort -u
+          APP=/tmp/dd/Build/Products/Debug-iphonesimulator/OuraApp.app; B=io.merida.openoura
+          xcrun simctl boot $SIM || true; xcrun simctl bootstatus $SIM -b >/dev/null
+          xcrun simctl install $SIM $APP
+          python3 ../../../.github/qa/sample.py /tmp/s.json
+          D="$(xcrun simctl get_app_container $SIM $B data)/Library/Application Support"; mkdir -p "$D"
+          xcrun simctl privacy $SIM grant location-always $B; xcrun simctl location $SIM set 40.7,-74.0
+          xcrun simctl spawn $SIM defaults write $B unitSystem imperial || true
+          shot() { n=$1; shift; cp /tmp/s.json "$D/summary-cache.json"; xcrun simctl launch --terminate-running-process $SIM $B "$@" >/dev/null; sleep 5; xcrun simctl io $SIM screenshot /tmp/$n.png >/dev/null 2>&1; sips -Z 1250 -s format jpeg -s formatOptions 70 /tmp/$n.png --out /tmp/$n.jpg >/dev/null; echo "SHOT $n $(base64 -i /tmp/$n.jpg)"; }
+          T=$(date +%F)
+          shot warm -sky day
+          shot home -sky day
+          shot homeend -sky day -anchor 1
+          shot night -sky night
+          shot nightend -sky night -anchor 1
+          shot ready -sky day -openReadiness
+          shot readyend -sky night -openReadiness -anchor 1
+          shot sleep -sky day -openSleep
+          shot sleepmid -sky day -openSleep -anchor 0.5
+          shot sleepend -sky night -openSleep -anchor 1
+          shot act -sky day -openDay $T activity
+          shot ring -sky day -openSync
+          shot ringend -sky night -openSync -anchor 1
+          shot run -sky day -openRun
+          shot runnight -sky night -openRun
+          shot days -sky night -openAllDays
