@@ -8,7 +8,7 @@ add or change a feature, you almost always have to touch **both**. This is the m
 | --- | --- | --- |
 | Where | `dashboard/web/` (vanilla HTML/CSS/JS) served by `crates/oura-cli/src/dashboard.rs` | `apps/ios/OuraApp/` (SwiftUI) on `crates/oura-core` (UniFFI) |
 | Entry | `oura dashboard` → `http://127.0.0.1:8090` | `apps/ios/OuraApp/build_run.sh` |
-| Render code | `app.js`, `styles.css`, `index.html` | `OuraApp.swift`, `Reports.swift`, `Components.swift`, `Theme.swift` |
+| Render code | `app.js`, `styles.css`, `index.html` | `OuraApp.swift`, `RingKey.swift`, `Reports.swift`, `Components.swift`, `Theme.swift` |
 | Models run via | Python torch runners (`tools/run_*_model.py`) | none, by design (see "Web-only" below) |
 
 ## The one shared brain: `crates/oura-summary`
@@ -53,7 +53,7 @@ metric there once and both clients receive it in the JSON.
 | **Symptom radar** | `renderIllness` | symptom radar section | `symptoms`; web prefers `illness` when present | Web: illness model · iOS: model-free |
 | Steps / active calories / **distance** | activity report stats | activity day stats | `activity_daily` (incl. `distance_m`) | — |
 | Previous days browser | `openDaysBrowser` → `openDayPage` | `AllDaysView` → `DayDetailView` | day keys | — |
-| Device & data health | `renderDevice` | device section | `device`, `streams` | — |
+| Device & data health | `renderDevice` | `SyncView` device section and history line (the "Your ring" sheet, not the home) | `device`, `streams` | — |
 
 ## The day is one unit — pair night + activity by *wake date*
 
@@ -76,6 +76,8 @@ a nap doesn't shadow the real sleep.
   paper, hairlines, serif titles) while the web still uses its own teal/card theme. Match
   *data/features*, not pixel-for-pixel layout. iOS pushes detail views on a `NavigationStack`
   (with swipe-to-go-back, keeping forms and sync as sheets), the web uses stacked `<dialog>`s.
+- **Ring battery**: both mark it low under 20%. iOS draws it as a ring around the home's sync
+  button and turns it red under 10%; the web shows a percentage in the toolbar.
 - **Chart scrubbers**: web has a hover crosshair; iOS uses touch scrubbers on both the sleep
   (`Polysomnograph`) and activity (`MetProfile`) charts — same idea, adapted to the input.
 - **BLE sync**: iOS syncs **natively** — `RingSync.swift` (CoreBluetooth `BLETransport`)

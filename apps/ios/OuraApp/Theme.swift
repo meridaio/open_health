@@ -31,6 +31,15 @@ enum Obs {
     static let bad = adaptive(light: 0xeb6834, dark: 0xe07a4a)
     static let alert = adaptive(light: 0xc4472c, dark: 0xe06a4f)
 
+    // Ring battery: green while it is fine, yellow when low, red when nearly empty.
+    // The web dashboard marks the battery low at the same 20 %.
+    static let caution = adaptive(light: 0xeda100, dark: 0xeda100)
+    static let batteryLow = 20
+    static let batteryCritical = 10
+    static func battery(_ pct: Int) -> Color {
+        pct < batteryCritical ? alert : (pct < batteryLow ? caution : good)
+    }
+
     // Back-compat names. `teal` is the quiet chart color; `yellow` is a problem.
     static var teal: Color { chart }
     static var yellow: Color { bad }
@@ -123,6 +132,15 @@ struct ObsCard: ViewModifier {
 }
 
 extension View {
+    /// A round toolbar-style button: Liquid Glass on iOS 26, the bordered style before it.
+    @ViewBuilder func glassCircleButton() -> some View {
+        if #available(iOS 26.0, *) {
+            buttonStyle(.glass).buttonBorderShape(.circle)
+        } else {
+            buttonStyle(.bordered).buttonBorderShape(.circle)
+        }
+    }
+
     func obsCard(padding: CGFloat = 18, radius: CGFloat = 10) -> some View {
         modifier(ObsCard(padding: padding, radius: radius))
     }
