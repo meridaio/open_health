@@ -1223,18 +1223,20 @@ function sleepSection(d, ymd, axis, cursor) {
 
 const SCORE_LABELS = {
   duration: "Duration", efficiency: "Efficiency", onset_latency: "Time to fall asleep", waso: "Awake during the night",
-  awakenings: "Awakenings", architecture: "Stage balance", physiology: "Heart & HRV",
+  awakenings: "Awakenings (>5 min)", architecture: "Stage balance", physiology: "Heart & HRV",
 };
 
 // The sleep score with every component and the paper behind it (iOS: SleepScoreCard).
 function sleepScoreCard(score) {
   const grid = el("div", "metric-grid");
-  grid.innerHTML = (score.components || []).map((c) =>
-    `<div class="mc" title="${esc((c.detail && c.detail.source) || "Your own baseline")}"><div class="mc-v">${c.score}</div>` +
-    `<div class="mc-k">${esc(SCORE_LABELS[c.key] || c.key)} · ${Math.round(c.weight * 100)}%</div></div>`).join("");
+  grid.innerHTML = (score.components || []).map((c) => {
+    const tip = [(c.detail && c.detail.source) || "Your own baseline", c.detail && c.detail.note].filter(Boolean).join(" — ");
+    return `<div class="mc" title="${esc(tip)}"><div class="mc-v">${c.score}</div>` +
+      `<div class="mc-k">${esc(SCORE_LABELS[c.key] || c.key)} · ${Math.round(c.weight * 100)}%</div></div>`;
+  }).join("");
   return [
     el("p", "subhead", `Sleep score · ${score.score} / 100`), grid,
-    el("p", "hr-note", `Scored against ${score.basis}. Each part shows its own score and how much it counts.`),
+    el("p", "hr-note", `Scored against ${score.basis || "published norms"}. Each part shows its own score and how much it counts.`),
   ];
 }
 

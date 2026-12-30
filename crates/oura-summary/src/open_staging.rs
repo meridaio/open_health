@@ -63,6 +63,9 @@ impl Streams {
             }
         }
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Duplicate or re-synced packets can repeat the same beat; drop identical timestamps
+        // so they neither inflate pulse coverage nor create zero-gap beat-to-beat diffs.
+        out.dedup_by(|b, a| (b.0 - a.0).abs() < 1e-3);
         out
     }
 
@@ -106,10 +109,16 @@ impl Cache {
     /// Best effort: a read-only folder only costs the time to stage again.
     pub fn save(&self) {
         if self.dirty {
+            static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let body = json!({ "model": oura_sleep::MODEL, "nights": self.entries }).to_string();
-            let tmp = self.path.with_extension("json.tmp");
+            let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp = self.path.with_extension(format!("json.{}.{seq}.tmp", std::process::id()));
             if std::fs::write(&tmp, body).is_ok() {
-                let _ = std::fs::rename(&tmp, &self.path);
+                if std::fs::rename(&tmp, &self.path).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            } else {
+                let _ = std::fs::remove_file(&tmp);
             }
         }
     }
@@ -122,9 +131,16 @@ impl Cache {
             return (!hit.is_null()).then(|| hit.clone());
         }
         let result = oura_sleep::stage(&night).map(|s| hypnogram(&s, start_ds, end_ds, captured_unix));
-        // an edited window or a later sync replaces the night's older entry
-        let prefix = format!("{start_ds}:");
-        self.entries.retain(|k, _| !k.starts_with(&prefix));
+        // An edited window or a later sync replaces that night's older entry without
+        // evicting a distinct boot that happens to share the same relative `start_ds`.
+        let start_s = start_ds.to_string();
+        let cap_s = captured_unix.to_string();
+        self.entries.retain(|k, _| {
+            let mut parts = k.split(':');
+            !(parts.next() == Some(start_s.as_str())
+                && parts.next().is_some()
+                && parts.next() == Some(cap_s.as_str()))
+        });
         self.entries.insert(key, result.clone().unwrap_or(Value::Null));
         self.dirty = true;
         result
@@ -201,6 +217,39 @@ mod tests {
         s.push("green_ibi_quality_event", 1100, &json!({ "ibi_ms": [900, 950, 980], "quality": [1, 0, 1] }));
         let beats = s.night(1000, 4000, 40.0).beats;
         assert_eq!(beats.iter().map(|b| b.1).collect::<Vec<_>>(), vec![900.0, 980.0]);
+    }
+
+    #[test]
+    fn duplicate_beat_packets_are_deduplicated() {
+        let packet = (1000 + 60, vec![1000.0, 950.0, 1050.0]);
+        let beats = Streams::beats(&[packet.clone(), packet], 1000);
+        assert_eq!(beats.len(), 3);
+        assert_eq!(beats.iter().map(|b| b.1).collect::<Vec<_>>(), vec![1000.0, 950.0, 1050.0]);
+    }
+
+    #[test]
+    fn cache_eviction_keeps_distinct_boots_sharing_start_ds() {
+        let dir = std::env::temp_dir().join(format!("oura-open-staging-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("night.db");
+        let _ = std::fs::remove_file(dir.join("open_sleep_cache.json"));
+
+        let mut cache = Cache::open(&db);
+        let empty = Streams::default();
+        // Two different ring boots sharing the same relative start_ds (1000)
+        assert!(cache.stage(&empty, 1000, 1000 + 5 * EPOCH_DS, 1_700_000_000, 40.0).is_none());
+        assert!(cache.stage(&empty, 1000, 1000 + 5 * EPOCH_DS, 1_700_500_000, 40.0).is_none());
+        assert_eq!(cache.entries.len(), 2);
+
+        // Editing end_ds on the first boot replaces only the first boot's entry
+        assert!(cache.stage(&empty, 1000, 1000 + 6 * EPOCH_DS, 1_700_000_000, 40.0).is_none());
+        assert_eq!(cache.entries.len(), 2);
+        assert!(cache.entries.keys().any(|k| k.contains(":1700500000:")));
+        assert!(cache.entries.keys().any(|k| k.starts_with(&format!("1000:{}:1700000000:", 1000 + 6 * EPOCH_DS))));
+
+        cache.save();
+        assert!(dir.join("open_sleep_cache.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

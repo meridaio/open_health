@@ -1725,11 +1725,18 @@ fn feat(name: &str, on: bool, feature: &str) -> Value {
 /// Mode filter over a centered odd window — removes single-epoch flicker from the
 /// model hypnogram so cycle/awakening counts reflect real architecture, not 30 s noise
 /// (clinical scoring smooths the same way before deriving events).
-/// Hypnograms that come from Oura's own staging and must be shown as-is:
-/// `nssa` (the official app's sleepstaging model) and `ring` (the ring's own
-/// `sleep_phase_data`). Mirrors `Sleep.isOuraStaging` in Reports.swift.
+/// Hypnograms that come from Oura's own staging: `nssa` (the official app's
+/// sleepstaging model) and `ring` (the ring's own `sleep_phase_data`).
+/// Mirrors `Sleep.isOuraStaging` in Reports.swift.
 pub fn is_oura_staging(source: Option<&str>) -> bool {
     matches!(source, Some("nssa") | Some("ring"))
+}
+
+/// Hypnograms that must be shown as-is without extra smoothing: Oura's own staging
+/// and our own stager (`open_sleep`), which already sees the whole night at once.
+/// Mirrors `Sleep.isFinalStaging` in Reports.swift.
+pub fn is_final_staging(source: Option<&str>) -> bool {
+    is_oura_staging(source) || source == Some(open_staging::SOURCE)
 }
 
 /// Android `SleepPhaseConverter.aggregate30SecTo5Min` (7.18.0), what the official
@@ -2362,9 +2369,8 @@ pub fn build_summary(
         // sleep. Only our signal-derived estimate gets the ≈2.5 min majority filter and
         // the N3 recovery, for the displayed hypnogram AND the derived metrics alike.
         let staging_source = hyp.and_then(|h| h["source"].as_str());
-        let oura_stages = is_oura_staging(staging_source);
-        // our network's output is final too: it already sees the whole night at once
-        let final_stages = oura_stages || staging_source == Some(open_staging::SOURCE);
+        // Oura's stages and our network's output are final: no extra smoothing or refinement.
+        let final_stages = is_final_staging(staging_source);
         let mut full_stages = if final_stages {
             raw_stages.clone()
         } else {
@@ -3237,8 +3243,15 @@ mod tests {
     fn oura_hypnograms_are_not_smoothed_or_refined() {
         assert!(is_oura_staging(Some("nssa")));
         assert!(is_oura_staging(Some("ring")));
+        assert!(!is_oura_staging(Some(open_staging::SOURCE)));
         assert!(!is_oura_staging(Some("signals")));
         assert!(!is_oura_staging(None));
+
+        assert!(is_final_staging(Some("nssa")));
+        assert!(is_final_staging(Some("ring")));
+        assert!(is_final_staging(Some(open_staging::SOURCE)));
+        assert!(!is_final_staging(Some("signals")));
+        assert!(!is_final_staging(None));
     }
 
     #[test]
