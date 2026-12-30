@@ -96,6 +96,7 @@ struct StagingReference: Codable { var source: String?; var agreement_pct: Doubl
 struct SleepScoreComponent: Codable, Identifiable {
     var key: String
     var score: Double
+    var grade: String? = nil
     var weight: Double
     var detail: [String: JSONValue]?
     var id: String { key }
@@ -117,6 +118,7 @@ struct SleepScoreComponent: Codable, Identifiable {
 /// threshold in it traces to a paper. See `oura-summary/src/sleep_score.rs`.
 struct SleepScore: Codable {
     var score: Double
+    var grade: String? = nil
     var components: [SleepScoreComponent] = []
     var basis: String?
 }
@@ -280,6 +282,42 @@ struct UndatedNight: Codable {
     var captured_unix: Int64?; var source: String?
     var reason: String?; var recoverable: Bool?
 }
+/// One of the five stats behind Readiness. Everything but the name is null while the ring
+/// has too little history. See `oura-summary/src/readiness.rs`.
+struct GradedStat: Codable, Identifiable {
+    var key: String
+    var score: Double?
+    var grade: String?
+    var note: String?
+    var id: String { key }
+    var name: String { Obs.sentence(key) }
+    var spoken: String { score.map { "Grade \(grade ?? ""), \(Int($0))" } ?? "No grade yet" }
+    /// What to say in place of a note while there is no score.
+    var missing: String {
+        switch key {
+        case "rest": return "Needs 5 nights in the past 2 weeks"
+        case "recovery": return "Needs 5 earlier nights to compare with"
+        case "activity": return "Needs a full day with the ring on"
+        case "fitness": return "Needs a week of nights and days with the ring on"
+        default: return "No score for this night"
+        }
+    }
+}
+
+struct ReadinessDay: Codable, Identifiable {
+    /// The morning you woke up.
+    var date: String
+    var score: Double?
+    var grade: String?
+    var stats: [GradedStat] = []
+    var id: String { date }
+    func stat(_ key: String) -> GradedStat? { stats.first { $0.key == key } }
+    var explanation: String {
+        let known = stats.filter { $0.score != nil }.count
+        if score == nil { return "Needs last night and at least three stats" }
+        return known == stats.count ? "The average of your five stats" : "The average of the \(known) stats known so far"
+    }
+}
 struct Summary: Codable {
     var digest: String?
     var device: Device?
@@ -292,10 +330,12 @@ struct Summary: Codable {
     var fitness: Fitness?
     var sleepDebt: SleepDebtSummary?
     var symptoms: IllnessResult?
+    /// Graded mornings, oldest first.
+    var readiness: [ReadinessDay] = []
     var error: String?
     enum CodingKeys: String, CodingKey {
         case digest, device, nights, clock, vitals, activity_profile, activity_daily, profile, fitness, error
-        case symptoms
+        case symptoms, readiness
         case sleepDebt = "sleep_debt"
     }
     init() {}
@@ -316,6 +356,7 @@ struct Summary: Codable {
         fitness = try? c.decodeIfPresent(Fitness.self, forKey: .fitness)
         sleepDebt = try? c.decodeIfPresent(SleepDebtSummary.self, forKey: .sleepDebt)
         symptoms = try? c.decodeIfPresent(IllnessResult.self, forKey: .symptoms)
+        readiness = (try? c.decodeIfPresent([ReadinessDay].self, forKey: .readiness)) ?? []
         error = try? c.decodeIfPresent(String.self, forKey: .error)
     }
     /// recent days (newest first) that have a movement profile.
@@ -386,17 +427,17 @@ enum VitalKind: String, Identifiable, CaseIterable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .hrv: return "nightly hrv"
-        case .heartRate: return "heart rate"
-        case .temp: return "skin temp"
-        case .oxygen: return "blood o₂"
+        case .hrv: return "Nightly HRV"
+        case .heartRate: return "Heart rate"
+        case .temp: return "Skin temperature"
+        case .oxygen: return "Blood O₂"
         }
     }
     func unit(_ units: UnitSystem) -> String {
         switch self {
         case .hrv: return "ms"
         case .heartRate: return "bpm"
-        case .temp: return units.temperatureUnit.lowercased()
+        case .temp: return units.temperatureUnit
         case .oxygen: return "%"
         }
     }

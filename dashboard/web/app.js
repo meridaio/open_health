@@ -147,6 +147,47 @@ const relAge = (diff) => {
   return { short: "in line", long: "in line with" };
 };
 
+// ── letter grades (iOS: Readiness.swift) ─────────────────────────────────────
+// Scored and graded once, in oura-summary's readiness.rs; the letter arrives as is.
+const gradeHtml = (g) => `<b class="grade g-${g || "none"}">${g || "–"}</b>`;
+const STAT_LABELS = { sleep: "Sleep", rest: "Rest", recovery: "Recovery", activity: "Activity", fitness: "Fitness" };
+const STAT_MISSING = {
+  sleep: "No score for this night", rest: "Needs 5 nights in the past 2 weeks",
+  recovery: "Needs 5 earlier nights to compare with", activity: "Needs a full day with the ring on",
+  fitness: "Needs a week of nights and days with the ring on",
+};
+
+// Readiness, the five stats it averages, and the last seven mornings. Picking a morning
+// shows its stats.
+function renderReadiness(d, picked = null) {
+  const box = $("readiness-panel");
+  const days = d.readiness || [];
+  const day = days.find((x) => x.date === picked) || days[days.length - 1];
+  box.hidden = !day;
+  if (!day) return;
+  box.innerHTML = "";
+  const hero = el("div", "rd-hero", `${gradeHtml(day.grade)}<div><div class="rd-score">${day.score ?? ""}</div>` +
+    `<h2>Readiness</h2><div class="rd-date">${esc(dayTitle(day.date))}</div></div>`);
+  const stats = el("div", "rd-stats");
+  day.stats.forEach((s) => stats.append(el("div", "rd-stat",
+    `${gradeHtml(s.grade)}<div class="rd-text"><div class="rd-name">${STAT_LABELS[s.key] || esc(s.key)}<span>${s.score ?? ""}</span></div>` +
+    `<div class="rd-note">${esc(s.note || STAT_MISSING[s.key] || "")}</div></div>`)));
+  const week = el("div", "rd-week");
+  days.slice(-7).forEach((x) => {
+    const [y, m, dd] = x.date.split("-").map(Number);
+    const b = el("button", "rd-day", `<span>${WD[new Date(y, m - 1, dd).getDay()]}</span>${gradeHtml(x.grade)}<span>${x.score ?? "&nbsp;"}</span>`);
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(x === day));
+    b.setAttribute("aria-label", `${dayTitle(x.date)}, ${x.score == null ? "no grade" : `grade ${x.grade}, ${x.score}`}`);
+    b.addEventListener("click", () => renderReadiness(d, x.date));
+    week.append(b);
+  });
+  const foot = el("p", "rd-legend", day.score == null
+    ? "Readiness needs last night and at least three stats."
+    : "Readiness is the average of the stats. S 95 and up · A 85 to 94 · B 75 to 84 · C below 75");
+  box.append(hero, stats, week, foot);
+}
+
 function renderTiles(d) {
   const box = $("tiles");
   box.innerHTML = "";
@@ -281,7 +322,7 @@ function dayCard(d, ymd) {
     const sp = el("button", "day-part");
     sp.type = "button";
     sp.append(el("div", "dp-head",
-      `<span class="dp-tag">Sleep</span><span class="dp-meta">${esc(n.start || "—")}–${esc(n.end || "—")} · ${num(n.in_bed_h)}h${n.sleep_score ? ` · score ${num(n.sleep_score.score)}` : ""}</span><span class="dp-chev"></span>`));
+      `<span class="dp-tag">Sleep</span><span class="dp-meta">${esc(n.start || "—")}–${esc(n.end || "—")} · ${num(n.in_bed_h)}h${n.sleep_score ? ` · ${gradeHtml(n.sleep_score.grade)} ${num(n.sleep_score.score)}` : ""}</span><span class="dp-chev"></span>`));
     if (n.stages && n.stages.length) sp.append(hypnogram(n.stages_5min || n.stages));
     const comp = el("div", "breakdown");
     const seg = (l, v) => `<span>${l} <b>${num(v)}%</b></span>`;
@@ -1225,11 +1266,11 @@ const SCORE_LABELS = {
 function sleepScoreCard(score) {
   const grid = el("div", "metric-grid");
   grid.innerHTML = (score.components || []).map((c) => {
-    return `<div class="mc"><div class="mc-v">${c.score}</div>` +
+    return `<div class="mc"><div class="mc-v">${gradeHtml(c.grade)} ${c.score}</div>` +
       `<div class="mc-k">${esc(SCORE_LABELS[c.key] || c.key)} · ${Math.round(c.weight * 100)}%</div></div>`;
   }).join("");
   return [
-    el("p", "subhead", `Sleep score · ${score.score} / 100`), grid,
+    el("p", "subhead", `Sleep score · ${gradeHtml(score.grade)} ${score.score}`), grid,
     el("p", "hr-note", "Each part shows its own score and how much it counts."),
   ];
 }
@@ -1839,7 +1880,7 @@ function openExportKeyDialog(key) {
   dlg.innerHTML = `
     <form method="dialog">
       <h3>Ring auth key</h3>
-      <p class="dialog-sub">Use this on another computer running open_oura with the same ring.</p>
+      <p class="dialog-sub">Use this on another computer running this dashboard with the same ring.</p>
       <div class="qr-wrap"><canvas id="key-qr" width="232" height="232" aria-label="Ring auth key QR code"></canvas></div>
       <input id="key-export-value" class="key-field" readonly value="${esc(key)}" />
       <div class="dialog-actions key-actions">
@@ -2275,6 +2316,7 @@ async function load() {
   $("digest").classList.add("reveal");
   $("digest").innerHTML = (d.digest || "").replace(/([+-]?\d[\d.]*\s?(?:%|bpm|ms|m\/s))/g, '<span class="metric">$1</span>');
   renderActions(d);
+  renderReadiness(d);
   renderTiles(d);
   HR_QUARTER_LOAD = null;
   renderDay(d);

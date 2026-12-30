@@ -118,12 +118,6 @@ final class StabilityTests: XCTestCase {
             [Double(startUnix) + 6 * 3600, 50],
             [Double(startUnix) + 6 * 3600 + 300, 52],
         ]
-        let rawHRV: [[Double]] = [
-            [Double(startUnix) + firstOffset, 40],
-            [Double(startUnix) + firstOffset + 300, 44],
-            [Double(startUnix) + 6 * 3600, 80],
-            [Double(startUnix) + 6 * 3600 + 300, 84],
-        ]
         let samples = try XCTUnwrap(Sleep.timedSamples(rawHR, startUnix: startUnix, endUnix: endUnix))
         XCTAssertEqual(samples.count, 4)
         // First sample is at 47.23 min (~0.0984 of the night), never at bedtime (0.0).

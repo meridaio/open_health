@@ -94,7 +94,7 @@ struct Component {
 /// Piecewise-linear interpolation through `(input, score)` anchors, which must be
 /// sorted by input. Outside the ends it clamps, so an absurd input cannot produce an
 /// absurd score.
-fn curve(x: f64, anchors: &[(f64, f64)]) -> f64 {
+pub(crate) fn curve(x: f64, anchors: &[(f64, f64)]) -> f64 {
     if x <= anchors[0].0 {
         return anchors[0].1;
     }
@@ -312,12 +312,14 @@ pub fn score_night(input: NightInput) -> Value {
 
     json!({
         "score": score.round(),
+        "grade": crate::readiness::grade(score),
         "components": components
             .iter()
             .map(|c| {
                 json!({
                     "key": c.key,
                     "score": c.score.round(),
+                    "grade": crate::readiness::grade(c.score),
                     // the weight actually applied, after renormalising for whatever
                     // this night was missing
                     "weight": ((c.weight / total_weight) * 100.0).round() / 100.0,

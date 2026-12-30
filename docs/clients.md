@@ -8,7 +8,7 @@ add or change a feature, you almost always have to touch **both**. This is the m
 | --- | --- | --- |
 | Where | `dashboard/web/` (vanilla HTML/CSS/JS) served by `crates/oura-cli/src/dashboard.rs` | `apps/ios/OuraApp/` (SwiftUI) on `crates/oura-core` (UniFFI) |
 | Entry | `oura dashboard` → `http://127.0.0.1:8090` | `apps/ios/OuraApp/build_run.sh` |
-| Render code | `app.js`, `styles.css`, `index.html` | `OuraApp.swift`, `RingKey.swift`, `ChartScrub.swift`, `Reports.swift`, `Components.swift`, `Theme.swift` |
+| Render code | `app.js`, `styles.css`, `index.html` | `OuraApp.swift` (tabs, routes, ring), `HomeView.swift`, `Readiness.swift`, `Reports.swift`, `Components.swift`, `Theme.swift`, `Sky.swift`, `RingKey.swift`, `ChartScrub.swift` |
 | Models run via | Python torch runners (`tools/run_*_model.py`) | none, by design (see "Web-only" below) |
 
 ## The one shared brain: `crates/oura-summary`
@@ -36,24 +36,43 @@ metric there once and both clients receive it in the JSON.
 
 | Feature | Web (`app.js`) | iOS (`OuraApp.swift`) | Data (JSON key) | Model |
 | --- | --- | --- | --- | --- |
-| Digest headline | `load()` digest | `RootView` digest | `digest` | — |
-| Vitals (HRV/RHR/temp/SpO₂) | `renderTiles` / `VitalCell`-like | `VitalCell` | `vitals`, `nights[]` | — |
-| **Unified day (night + activity)** | `renderDay`, `dayCard` | `TodayCard` | `nights[]`, `activity*` | — |
+| **Readiness and its five graded stats**, with the last seven mornings | `renderReadiness` | `GradeHero`, `StatStrip` (HomeView.swift), `ReadinessView` (Readiness.swift) | `readiness` | — |
+| Digest headline | `load()` digest | `HomeView` digest | `digest` | — |
+| Vitals (HRV/RHR/temp/SpO₂) | `renderTiles` / `VitalCell`-like | `VitalCell` (HomeView.swift) | `vitals`, `nights[]` | — |
+| **Unified day (night + activity)** | `renderDay`, `dayCard` | `HomeView` night and activity cards | `nights[]`, `activity*` | — |
 | **Full-page sleep report** (polysomnograph + clinical metrics + interpretation) | `openDayPage`→`sleepReport`, `polysomnograph`, `hypnoSvg` | `DayReportView`→`SleepReport`, `Polysomnograph` (Reports.swift) | `nights[].{stages_full,series,metrics}` | our own (`crates/oura-sleep`) |
-| **Sleep debt** (14-day card + cumulative debt / total sleep detail) | `renderSleepDebt`→`openSleepDebt` | `SleepDebtCard`→`SleepDebtDetail` | `sleep_debt`, grouped by wake date including naps | same as the sleep report |
+| **Sleep debt** (14-day total + cumulative debt / total sleep detail) | `renderSleepDebt`→`openSleepDebt` | the Rest stat in `ReadinessView`→`SleepDebtDetail` | `sleep_debt`, grouped by wake date including naps | same as the sleep report |
 | **Full-page activity report** (24h MET profile + intensity metrics) | `openDayPage`→`activityReport`, `metProfileSvg` | `DayReportView`→`ActivityReport`, `MetProfile` (Reports.swift) | `activity_profile`, `activity_daily` (web also `activity`) | — (detected sessions are web-only) |
 | **Sleep stages**: one chart in 5-minute blocks, with the night's average confidence in the closing summary | `sleepSection` stage lane, `sleepInterpretation` | `Polysomnograph` stage lane, `SleepReport.findings` | `nights[].{stages_5min,staging_confidence_pct}` | `crates/oura-sleep` (shared Rust, no runner) |
-| **Sleep score** with its parts, and the number on the home's sleep card | `sleepScoreCard`, `dayCard` | `SleepScoreCard`, `TodayCard` | `nights[].sleep_score` | — |
+| **Sleep score** with its parts, each graded | `sleepScoreCard`, `dayCard` | `GradeHero` and `SleepScoreCard` in `SleepReport` | `nights[].sleep_score` | — |
 | Stage breakdown | `stageBar` | `StageBreakdown` | `nights[].{deep,light,rem,wake}_pct` | same as the sleep report |
 | **Autonomic recovery by stage** (mean HR/HRV in deep/light/REM) | `sleepReport` autonomic grid | `SleepReport` `autonomicGrid` | `nights[].autonomic` | — (needs a hypnogram) |
 | **Cardiovascular age** | `renderCardio` | not on iOS | `cardio` | CVA |
-| **VO₂max estimate** | `renderCardio` | Fitness section | `fitness.vo2max` | — (Jackson, model-free) |
+| **VO₂max estimate** | `renderCardio` | `ReadinessView` | `fitness.vo2max` | — (Jackson, model-free) |
 | Movement ridge | `ridgeSvg` | `MovementRidge` | `activity_profile` | — (MET, model-free) |
 | **Detected activity sessions** | `openActDetail` (session) | not on iOS (it records its own workouts, below) | `activity` | AAD |
-| **Symptom radar** | `renderIllness` | symptom radar section | `symptoms`; web prefers `illness` when present | Web: illness model · iOS: model-free |
+| **Symptom radar** | `renderIllness` | `IllnessCard` in `ReadinessView`, and on the home when there are signs | `symptoms`; web prefers `illness` when present | Web: illness model · iOS: model-free |
 | Steps / active calories / **distance** | activity report stats | activity day stats | `activity_daily` (incl. `distance_m`) | — |
 | Previous days browser | `openDaysBrowser` → `openDayPage` | `AllDaysView` → `DayDetailView` | day keys | — |
-| Device & data health | `renderDevice` | `SyncView` device section and history line (the "Your ring" sheet, not the home) | `device`, `streams` | — |
+| Device & data health | `renderDevice` | `SyncView` device section and history line (the Ring tab, not the home) | `device`, `streams` | — |
+
+## Readiness: five graded stats
+
+`oura-summary/src/readiness.rs` scores every morning once and both clients show its `score`, `grade`
+and `note` as they are. Readiness is the plain average of the stats that are known, and needs the
+night itself plus at least three of them.
+
+| Stat | Reads |
+| --- | --- |
+| Sleep | the night's sleep score |
+| Rest | sleep debt over 14 days |
+| Recovery | HRV, lowest heart rate and skin temperature against up to 60 earlier nights |
+| Activity | steps and active energy on the last finished day, so mornings don't start at zero |
+| Fitness | lowest overnight heart rate and active minutes over 28 days |
+
+Grades: S from 95, A from 85, B from 75, C below. This is not Oura's Readiness; the module's header
+says which cut-offs are published and which are our own. `tools/score_readiness.py` is a separate
+experiment that no client uses.
 
 ## The day is one unit — pair night + activity by *wake date*
 
@@ -72,12 +91,16 @@ a nap doesn't shadow the real sleep.
 
 ## Where the clients diverge
 
-- **Home layout**: same day-unit model everywhere, but iOS uses thomas.md Quiet Ink (warm
-  paper, hairlines, serif titles) while the web still uses its own teal/card theme. Match
-  *data/features*, not pixel-for-pixel layout. iOS pushes detail views on a `NavigationStack`
-  (with swipe-to-go-back, keeping forms and sync as sheets), the web uses stacked `<dialog>`s.
-- **Ring battery**: both mark it low under 20%. iOS draws it as a ring around the home's sync
-  button and turns it red under 10%; the web shows a percentage in the toolbar.
+- **Home layout**: same day-unit model everywhere, but iOS has its own look (a day or night sky,
+  translucent panels, native Liquid Glass controls) while the web uses its teal/card theme. The letter
+  grades and their colors are the same in both. Match
+  *data/features*, not pixel-for-pixel layout. iOS has Today, Sleep, Workouts and Ring tabs, and pushes detail views on each
+  tab's `NavigationStack`, the web uses stacked `<dialog>`s.
+- **Ring battery**: both mark it low under 20%. iOS shows it on the Ring tab and as a ring
+  around the home's top-right sync button, turning red under 10%; the web shows a percentage in the toolbar.
+- **Day and night**: iOS switches between its day and night looks at local sunrise and sunset
+  (`Sky.swift`), whatever the phone's dark mode says. It uses the last known location once location
+  is allowed for runs, and 7:00 to 19:00 without one. The web follows the browser's light/dark setting.
 - **Chart scrubbers**: web has a hover crosshair; iOS uses touch scrubbers on both the sleep
   (`Polysomnograph`) and activity (`MetProfile`) charts — same idea, adapted to the input. On iOS a sideways drag or a short hold
   scrubs and a vertical swipe scrolls the page (`ChartScrub`).
