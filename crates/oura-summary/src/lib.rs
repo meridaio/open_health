@@ -13,6 +13,7 @@
 //! `docs/clients.md`.
 
 pub mod hourly_hr;
+pub mod open_staging;
 pub mod research_export;
 pub mod ring_time;
 pub mod sleep_score;
@@ -1779,6 +1780,8 @@ fn sleep_metrics(stages: &[i64], in_bed_s: f64) -> (Value, i32) {
     let waso_epochs = sleep_span.iter().filter(|&&c| c == 4).count();
     let min_wake = (1.0 / epoch_min).ceil() as usize; // ≥ ~1 minute
     let awakenings = count_bouts(sleep_span, 4, min_wake.max(1));
+    // the ones the sleep-quality literature counts: longer than 5 minutes
+    let long_awakenings = count_bouts(sleep_span, 4, (5.0 / epoch_min).floor() as usize + 1);
 
     let rem_latency = stages[onset..]
         .iter()
@@ -1819,6 +1822,7 @@ fn sleep_metrics(stages: &[i64], in_bed_s: f64) -> (Value, i32) {
         "rem_latency_min": rem_latency.map(round1),
         "waso_min": round1(waso_epochs as f64 * epoch_min),
         "awakenings": awakenings,
+        "long_awakenings": long_awakenings,
         "cycles": cycles,
         "frag_index": round1(frag_index),
         "deep_first_half_pct": half_pct(1),
@@ -2319,6 +2323,8 @@ pub fn build_summary(
             .min_by_key(|(_, nt)| (nt.captured_unix - captured_unix).abs())
             .map(|(idx, _)| idx)
     };
+    let mut staging_streams: Vec<open_staging::Streams> = Vec::new();
+    staging_streams.resize_with(nights.len(), Default::default);
     for (ds, tag, jstr, cu) in &events {
         if !is_dated(*ds, *cu) {
             continue;
@@ -2331,6 +2337,7 @@ pub fn build_summary(
             Ok(v) => v,
             Err(_) => continue,
         };
+        staging_streams[idx].push(n, *ds, &v);
         match n {
             "hrv_event" => {
                 // Each array element is an `interval_min`-minute average; the event's
@@ -2462,6 +2469,20 @@ pub fn build_summary(
     for (start_ds, hypnogram) in ring_hypnograms(&ring_sleeps, &nights, unix_s_at) {
         hyps.entry(start_ds).or_insert(hypnogram);
     }
+    // Our own stager has the last word wherever the night has enough pulse data. The
+    // staging it replaces is kept as a reference, so the two can be compared.
+    let mut staging_cache = open_staging::Cache::open(db);
+    for (nt, streams) in nights.iter().zip(&staging_streams) {
+        let staged = staging_cache.stage(streams, nt.start_ds, nt.end_ds, nt.captured_unix, demo.age);
+        if let Some(mut ours) = staged {
+            let key = (nt.start_ds, nt.captured_unix);
+            if let Some(oura) = hyps.get(&key).filter(|h| is_oura_staging(h["source"].as_str())) {
+                ours["reference"] = open_staging::agreement(&ours, oura);
+            }
+            hyps.insert(key, ours);
+        }
+    }
+    staging_cache.save();
 
     nights.sort_by(|a, b| {
         unix_s_at(a.start_ds, a.captured_unix)
@@ -2510,12 +2531,14 @@ pub fn build_summary(
         // the N3 recovery, for the displayed hypnogram AND the derived metrics alike.
         let staging_source = hyp.and_then(|h| h["source"].as_str());
         let oura_stages = is_oura_staging(staging_source);
-        let mut full_stages = if oura_stages {
+        // our network's output is final too: it already sees the whole night at once
+        let final_stages = oura_stages || staging_source == Some(open_staging::SOURCE);
+        let mut full_stages = if final_stages {
             raw_stages.clone()
         } else {
             smooth_stages(&raw_stages, 5)
         };
-        if !oura_stages
+        if !final_stages
             && !full_stages.is_empty()
             && !full_stages.contains(&1)
             && hyp.and_then(|h| h["deep_pct"].as_f64()).unwrap_or(0.0) == 0.0
@@ -2617,7 +2640,7 @@ pub fn build_summary(
         let wake_ymd = Some(ymd_label(end_unix, tz));
         // The official app's main hypnogram: the 30 s stages folded into 5-minute
         // blocks (Android `SleepPhaseConverter.aggregate30SecTo5Min`).
-        let stages_5min = (oura_stages && !full_stages.is_empty())
+        let stages_5min = (final_stages && !full_stages.is_empty())
             .then(|| aggregate_30s_to_5min(&full_stages));
         // Wall-clock start (unix s) of stages_full[0] when the stager reports it: NSSA
         // epochs sit on the 30 s grid floor30(bedtime start), not on start_ds.
@@ -2691,7 +2714,7 @@ pub fn build_summary(
                 efficiency_pct: hyp.and_then(|h| h["efficiency_pct"].as_f64()),
                 onset_latency_min: metrics["sol_min"].as_f64(),
                 waso_min: metrics["waso_min"].as_f64(),
-                awakenings: metrics["awakenings"].as_f64(),
+                long_awakenings: metrics["long_awakenings"].as_f64(),
                 deep_pct: deep_pct_val.as_f64(),
                 rem_pct: rem_pct_val.as_f64(),
                 rhr: night_rhr,
@@ -2704,6 +2727,8 @@ pub fn build_summary(
         });
         night_json["stages_5min"] = json!(stages_5min);
         night_json["stages_t0_unix"] = json!(stages_t0_unix);
+        night_json["staging_confidence_pct"] = hyp.map_or(Value::Null, |h| h["confidence_pct"].clone());
+        night_json["staging_reference"] = hyp.map_or(Value::Null, |h| h["reference"].clone());
         nights_json.push(night_json);
         if is_main_sleep {
             if let Some(lowest) = raw_lowest_hr {
@@ -3832,6 +3857,53 @@ mod tests {
         assert_eq!(undated[0]["reason"], "accelerated_counter");
         assert_eq!(undated[0]["recoverable"], false);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_night_with_pulse_is_staged_by_our_own_model_without_a_runner() {
+        let dir = std::env::temp_dir().join(format!("oura-sum-open-staging-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("night.db");
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(dir.join("open_sleep_cache.json"));
+        {
+            let _ = Store::open(&db).unwrap();
+        }
+        let (start, end, cap) = (100_000_i64, 100_000 + 6 * 36_000_i64, 1_785_086_400_i64);
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let add = |tag: i64, name: &str, ds: i64, decoded: Value| {
+            conn.execute(
+                "INSERT INTO events (serial, tag, name, ring_timestamp, body, decoded_json, captured_unix)
+                 VALUES ('S1', ?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![tag, name, ds, ds.to_le_bytes().to_vec(), decoded.to_string(), cap],
+            )
+            .unwrap();
+        };
+        conn.execute_batch("BEGIN").unwrap();
+        add(0x42, "time_sync", start - 100, json!({ "unix_time": cap - 40_000 }));
+        for (i, ds) in (start + 60..=end).step_by(60).enumerate() {
+            let ms = 1000 + (i % 7) as i64 * 6 - if i % 400 < 60 { 150 } else { 0 };
+            add(0x60, "ibi_and_amplitude_event", ds, json!({ "ibi_ms": vec![ms; 6], "amplitude": [9, 9, 9, 9, 9, 9] }));
+        }
+        for (i, ds) in (start + 300..=end).step_by(300).enumerate() {
+            let k = if i % 90 == 0 { 40.0 } else { 1.0 };
+            add(0x72, "sleep_acm_period", ds, json!({ "acm_mad": [0.7 * k, 1.2 * k, 0.9 * k, 0.007 * k, 0.015 * k, 0.0005 * k] }));
+        }
+        add(0x76, "bedtime_period", end, json!({ "bedtime_start_ds": start, "bedtime_end_ds": end }));
+        conn.execute_batch("COMMIT").unwrap();
+        drop(conn);
+
+        let first = build_summary(&db, 0i64, &NoModelRunner).unwrap();
+        let night = &first["nights"][0];
+        assert_eq!(night["staging_source"], open_staging::SOURCE);
+        assert_eq!(night["stages_full"].as_array().unwrap().len(), 720);
+        assert_eq!((night["start_ds"].as_i64(), night["end_ds"].as_i64()), (Some(start), Some(end)));
+        assert!(night["sleep_score"]["score"].is_number() && night["staging_confidence_pct"].is_number());
+        // the second build reads the stored staging and must not differ
+        assert!(dir.join("open_sleep_cache.json").exists());
+        let second = build_summary(&db, 0i64, &NoModelRunner).unwrap();
+        assert_eq!(second["nights"][0]["stages_full"], night["stages_full"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

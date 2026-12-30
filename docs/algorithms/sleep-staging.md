@@ -1,5 +1,8 @@
 # Sleep staging: matching the official Oura app's hypnogram
 
+> The apps now show [our own model](open-sleep-staging.md) when a night has enough pulse data.
+> The pipeline below is the comparison, and the fallback where the private models are installed.
+
 The hypnogram in the official app (Android 7.18.0) comes from **NSSA**, Oura's
 `sleepstaging_2_6_0` TorchScript model (`NssaPyTorchModel`, `PyTorchModelType.SLEEPSTAGING`),
 run once per ring bedtime. `sleepnet_moonstone_1_2_0` (`SleepNetApneaPyTorchModel`) also

@@ -163,7 +163,8 @@ enum Sleep {
 
     /// Hypnograms from Oura's own staging (NSSA or the ring) are shown verbatim.
     /// Mirrors `oura-summary::is_oura_staging`.
-    static func isOuraStaging(_ source: String?) -> Bool { source == "nssa" || source == "ring" }
+    /// So are the ones from our own stager, which already sees the whole night at once.
+    static func isOuraStaging(_ source: String?) -> Bool { source == "nssa" || source == "ring" || source == "open_sleep" }
 
     /// Android SleepPhaseConverter.aggregate30SecTo5Min: drop codes outside 1...4, cut
     /// into 10-epoch windows (last partial), skip windows < 5, AWAKE when >= 4 awake,
@@ -759,7 +760,7 @@ struct Polysomnograph: View {
             let t0 = night.stages_t0_unix ?? Double(s0)
             let span = Double(e0 - s0)
             let a = (t0 - Double(s0)) / span, b = (t0 + Double(st5.count) * 300 - Double(s0)) / span
-            out.append(Lane(label: "Hypnogram · 5 min (Oura app)", unit: "", signal: nil, stages: st5, stageSpan: [a, b]))
+            out.append(Lane(label: night.staging_source == "open_sleep" ? "Hypnogram · 5 min" : "Hypnogram · 5 min (Oura app)", unit: "", signal: nil, stages: st5, stageSpan: [a, b]))
         }
         if let st = night.hypnogram, st.count > 1 { out.append(Lane(label: "Hypnogram", unit: "", signal: nil, stages: night.analysisStages)) }
         func sig(_ label: String, _ unit: String, _ v: [Double]?, _ color: Color,
@@ -1640,6 +1641,9 @@ struct SleepReport: View {
                 Rule("Sleep stages & signals")
                 stageLegend
                 Polysomnograph(night: n)
+                if let note = n.stagingNote {
+                    Text(note).font(Obs.mono(10)).foregroundStyle(Obs.muted).fixedSize(horizontal: false, vertical: true)
+                }
 
                 Rule("Sleep stages")
                 StageBar(n: n)

@@ -1,0 +1,12 @@
+[package]
+name = "oura-sleep"
+description = "Open sleep staging: a small network trained on public lab-scored nights, run in plain Rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+serde_json = "1"

@@ -1105,6 +1105,12 @@ function sleepSection(d, ymd, axis, cursor) {
       "(or set OURA_MODELS_DIR); see dashboard/README.md.");
     sec.append(note);
   }
+  if (staged && n.staging_source === "open_sleep") {
+    const ref = n.staging_reference;
+    sec.append(el("p", "hr-note", "Stages by Open Health's own model" +
+      (n.staging_confidence_pct != null ? ` · ${n.staging_confidence_pct}% average confidence` : "") +
+      (ref && ref.agreement_pct != null ? ` · matches Oura's stages ${ref.agreement_pct}% of the night` : "")));
+  }
   if (staged) sec.append(stageLegend());
   else sec.append(el("p", "hr-note", "Sleep stages are unavailable for this night. The lanes below are what the ring recorded overnight."));
 
@@ -1116,7 +1122,7 @@ function sleepSection(d, ymd, axis, cursor) {
     const st5 = n.stages_5min, t0 = n.stages_t0_unix || n.start_unix;
     const a5 = axis.frac(t0), b5 = axis.frac(t0 + st5.length * 300);
     rows.push({
-      label: "Stages · 5 min (Oura app)", summary: "", height: 96, html: hypnoSvg(st5, W, 92, [a5, b5]),
+      label: n.staging_source === "open_sleep" ? "Stages · 5 min" : "Stages · 5 min (Oura app)", summary: "", height: 96, html: hypnoSvg(st5, W, 92, [a5, b5]),
       valueAt: (t) => {
         const f = axis.frac(t);
         return f < a5 || f >= b5 ? "—" : (STAGE[st5[Math.floor(((f - a5) / Math.max(1e-9, b5 - a5)) * st5.length)]] || {}).name || "";
@@ -1178,6 +1184,8 @@ function sleepSection(d, ymd, axis, cursor) {
   if (rows.length) sec.append(el("p", "subhead", "Overnight"), tlBox(axis, cursor, rows));
   if (!staged) return sec;
 
+  if (n.sleep_score) sec.append(...sleepScoreCard(n.sleep_score));
+
   // architecture + clinical metrics
   sec.append(el("p", "subhead", "Sleep architecture"), stageBar(n));
   const mg = el("div", "metric-grid");
@@ -1211,6 +1219,23 @@ function sleepSection(d, ymd, axis, cursor) {
   }
   sec.append(el("p", "subhead", "Interpretation"), sleepInterpretation(d, n, m));
   return sec;
+}
+
+const SCORE_LABELS = {
+  duration: "Duration", efficiency: "Efficiency", onset_latency: "Time to fall asleep", waso: "Awake during the night",
+  awakenings: "Awakenings", architecture: "Stage balance", physiology: "Heart & HRV",
+};
+
+// The sleep score with every component and the paper behind it (iOS: SleepScoreCard).
+function sleepScoreCard(score) {
+  const grid = el("div", "metric-grid");
+  grid.innerHTML = (score.components || []).map((c) =>
+    `<div class="mc" title="${esc((c.detail && c.detail.source) || "Your own baseline")}"><div class="mc-v">${c.score}</div>` +
+    `<div class="mc-k">${esc(SCORE_LABELS[c.key] || c.key)} · ${Math.round(c.weight * 100)}%</div></div>`).join("");
+  return [
+    el("p", "subhead", `Sleep score · ${score.score} / 100`), grid,
+    el("p", "hr-note", `Scored against ${score.basis}. Each part shows its own score and how much it counts.`),
+  ];
 }
 
 // 15-minute MET-above-rest buckets across the day's own 24 h, on the day axis

@@ -44,6 +44,8 @@ metric there once and both clients receive it in the JSON.
 | **Full-page sleep report** (polysomnograph + clinical metrics + interpretation) | `openDayPage`→`sleepReport`, `polysomnograph`, `hypnoSvg` | `DayReportView`→`SleepReport`, `Polysomnograph` (Reports.swift) | `nights[].{stages_full,series,metrics}` | SleepNet |
 | **Sleep debt** (14-day card + cumulative debt / total sleep detail) | `renderSleepDebt`→`openSleepDebt` | `SleepDebtCard`→`SleepDebtDetail` | `sleep_debt`, grouped by wake date including naps | SleepNet |
 | **Full-page activity report** (24h MET profile + intensity metrics) | `openDayPage`→`activityReport`, `metProfileSvg` | `DayReportView`→`ActivityReport`, `MetProfile` (Reports.swift) | `activity_profile`, `activity_daily`, `activity` | AAD |
+| **Sleep stages from our own model** (source, confidence, agreement with Oura) | `sleepSection` note | `NightRow.stagingNote` | `nights[].{staging_source,staging_confidence_pct,staging_reference}` | `crates/oura-sleep` (shared Rust, no runner) |
+| **Sleep score** with its parts | `sleepScoreCard` | `SleepScoreCard` | `nights[].sleep_score` | — |
 | Stage breakdown | `stageBar` | `StageBreakdown` | `nights[].{deep,light,rem,wake}_pct` | SleepNet |
 | **Autonomic recovery by stage** (mean HR/HRV in deep/light/REM) | `sleepReport` autonomic grid | `SleepReport` `autonomicGrid` | `nights[].autonomic` | SleepNet (needs hypnogram) |
 | **Cardiovascular age** | `renderCardio` | Cardio section | `cardio` | CVA (web: Python · iOS: `CvaModel`) |
@@ -90,6 +92,14 @@ a nap doesn't shadow the real sleep.
   syncs on `.onAppear` / `scenePhase == .active`, with `IdleTimerLock` keeping the foreground
   app awake mid-drain.
 
+## Sleep stages: one shared stager
+
+`oura-summary` stages every night that has enough pulse with our own model
+(`crates/oura-sleep`, see [open-sleep-staging.md](algorithms/open-sleep-staging.md)), so the web and
+iOS get the same `stages_full` with `staging_source: "open_sleep"`. Both show it verbatim: neither
+client smooths or refines it. Oura's stages, where present, only feed `staging_reference`. On iOS,
+a build with the private on-device models still replaces the stages with those.
+
 ## Sleep metrics: two code paths, one algorithm — keep them in sync
 
 The clinical sleep metrics (onset/REM latency, WASO, awakenings, cycles, fragmentation) and
@@ -104,9 +114,8 @@ is personalized like Oura's (`SleepDebtInput.longTermSleepTimeAvgSeconds` ← th
 previous 90 days, IQR-outlier-filtered, clamped to 7–9 h, rounded to 15 min, causal (a
 night never sets its own need), with an 8 h fallback below 14 valid history days — see
 Rust `sleep_need_s` and its Swift mirror `needS(on:)` in `stagedSleepDebt`. The web reads it from the
-summary JSON; iOS recomputes from the
-**on-device** SleepNet hypnogram (`NightRow.stages`), because it runs `build_summary` with
-`NoModelRunner` (no server-side staging), so the FFI `stages_full`/`metrics` are empty there.
+summary JSON; iOS recomputes from the night's hypnogram (`NightRow.hypnogram`), which is our own
+model's from the FFI unless an on-device model replaced it.
 The raw signal series (`nights[].series`) DO come from the FFI everywhere. If you change the
 smoothing window or a metric definition, change **both** implementations.
 

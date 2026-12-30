@@ -2509,6 +2509,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oura-sleep"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "oura-store"
 version = "0.1.0"
 source = "git+https://github.com/Th0rgal/open_oura?rev=ef5d6c3ac1b22e320a096dcfe4480fc10907ef6f#ef5d6c3ac1b22e320a096dcfe4480fc10907ef6f"
@@ -2526,6 +2533,7 @@ dependencies = [
  "anyhow",
  "oura-analysis",
  "oura-protocol",
+ "oura-sleep",
  "oura-store",
  "rusqlite",
  "serde_json",
