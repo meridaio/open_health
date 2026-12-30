@@ -5,9 +5,9 @@ import Darwin
 import UIKit
 
 // Shared debug logger for the connect + auth + sync path. View live in Console.app
-// (filter subsystem `md.thomas.openoura`). Stage/progress records replace raw
+// (filter subsystem `io.merida.openoura`). Stage/progress records replace raw
 // frames; authentication traffic and device identities are excluded.
-let ringLog = Logger(subsystem: "md.thomas.openoura", category: "ring")
+let ringLog = Logger(subsystem: "io.merida.openoura", category: "ring")
 extension Data {
     var hexString: String { map { String(format: "%02x", $0) }.joined() }
 }

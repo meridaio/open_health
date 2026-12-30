@@ -8,7 +8,7 @@ To have Apple build it for you instead, see `XCODE_CLOUD.md`.
 
 ## One-time
 - **Apple Developer Program** membership ($99/yr).
-- Register the App ID **`md.thomas.openoura`** and create the app in App Store Connect.
+- Register the App ID **`io.merida.openoura`** and create the app in App Store Connect.
 - Install xcodegen: `brew install xcodegen`.
 
 ## Build & upload (with a Mac)

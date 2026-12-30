@@ -12,6 +12,6 @@ ring over BLE**.
 2. Source: this repo, **start condition = push to `main`** (or the PR branch).
 3. Environment: latest Xcode. Xcode Cloud auto-runs `ci_scripts/ci_post_clone.sh`.
 4. Action: **Archive** the `OuraApp` scheme → **Post-action: TestFlight (Internal)**.
-5. Signing is automatic (Xcode Cloud manages it); the bundle id is `md.thomas.openoura`.
+5. Signing is automatic (Xcode Cloud manages it); the bundle id is `io.merida.openoura`.
 
 That's it — each merge to `main` produces a TestFlight build.
