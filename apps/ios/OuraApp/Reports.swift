@@ -284,7 +284,7 @@ private struct ClampedXLayout: Layout {
 struct Polysomnograph: View {
     let night: NightRow
     @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
-    @GestureState private var cursorF: Double? = nil
+    @State private var cursorF: Double? = nil
     private let gutterW: CGFloat = 76
     private let hypH: CGFloat = 84
     private let laneH: CGFloat = 44
@@ -302,14 +302,16 @@ struct Polysomnograph: View {
 
     private var lanes: [Lane] {
         var out: [Lane] = []
-        // The official app's main chart: 5-minute blocks laid from the first staged epoch.
+        // 5-minute blocks laid from the first staged epoch. A signal-only estimate has no
+        // blocks, so it falls back to its smoothed 30 s stages.
         if let st5 = night.stages_5min, !st5.isEmpty, let s0 = night.start_unix, let e0 = night.end_unix, e0 > s0 {
             let t0 = night.stages_t0_unix ?? Double(s0)
             let span = Double(e0 - s0)
             let a = (t0 - Double(s0)) / span, b = (t0 + Double(st5.count) * 300 - Double(s0)) / span
-            out.append(Lane(label: night.staging_source == "open_sleep" ? "Hypnogram · 5 min" : "Hypnogram · 5 min (Oura app)", unit: "", signal: nil, stages: st5, stageSpan: [a, b]))
+            out.append(Lane(label: "Sleep stages", unit: "", signal: nil, stages: st5, stageSpan: [a, b]))
+        } else if night.hasHypnogram {
+            out.append(Lane(label: "Sleep stages", unit: "", signal: nil, stages: night.analysisStages))
         }
-        if let st = night.hypnogram, st.count > 1 { out.append(Lane(label: "Hypnogram", unit: "", signal: nil, stages: night.analysisStages)) }
         func sig(_ label: String, _ unit: String, _ v: [Double]?, _ color: Color,
                  _ dp: Int = 0, span: [Double]? = nil, times: [Double]? = nil,
                  rawTimed: [[Double]]? = nil) {
@@ -377,12 +379,12 @@ struct Polysomnograph: View {
                     .allowsHitTesting(false)
                 }
             }
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0)
-                .updating($cursorF) { g, state, _ in
+            .overlay {
+                ChartScrub(onMove: { x in
                     guard plotW > 0 else { return }
-                    state = Double(max(0, min(1, (g.location.x - gutterW) / plotW)))
-                })
+                    cursorF = Double(max(0, min(1, (x - gutterW) / plotW)))
+                }, onEnd: { cursorF = nil })
+            }
         }
         .frame(height: totalH)
     }
@@ -646,33 +648,17 @@ struct SleepDebtCard: View {
 }
 
 // A readable summary first; personal ranges are available on demand.
-/// The literature-based sleep score, with its components opened up.
-///
-/// The number matters less than the breakdown: every component names the paper its
-/// thresholds came from, so a bad score can be argued with rather than believed.
+/// The sleep score with its components opened up.
 struct SleepScoreCard: View {
     let score: SleepScore
     var breathRate: Double? = nil
-    @State private var expanded = false
-
-    private var tint: Color {
-        switch score.score {
-        case 85...: return Obs.good
-        case 70..<85: return Obs.chart
-        default: return Obs.bad
-        }
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("\(Int(score.score))")
-                    .font(Obs.mono(38, .medium)).foregroundStyle(tint).monospacedDigit()
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("/ 100").font(Obs.mono(12)).foregroundStyle(Obs.ink2)
-                    Text(score.basis ?? "published norms")
-                        .font(Obs.mono(9)).foregroundStyle(Obs.muted)
-                }
+                    .font(Obs.mono(38, .medium)).foregroundStyle(Obs.score(score.score)).monospacedDigit()
+                Text("/ 100").font(Obs.mono(12)).foregroundStyle(Obs.ink2)
                 Spacer()
                 if let breathRate {
                     VStack(alignment: .trailing, spacing: 2) {
@@ -701,20 +687,8 @@ struct SleepScoreCard: View {
                         }
                     }
                     .frame(height: 3)
-                    if expanded {
-                        let meta = [component.source, component.note].compactMap { $0 }.joined(separator: " · ")
-                        if !meta.isEmpty {
-                            Text(meta).font(Obs.mono(9)).foregroundStyle(Obs.muted)
-                        }
-                    }
                 }
             }
-
-            Button { expanded.toggle() } label: {
-                Text(expanded ? "hide sources" : "show sources")
-                    .font(Obs.mono(10)).foregroundStyle(Obs.ink2)
-            }
-            .buttonStyle(.plain)
         }
         .obsCard()
     }
@@ -1134,11 +1108,8 @@ struct SleepReport: View {
                 Rule("Sleep stages & signals")
                 stageLegend
                 Polysomnograph(night: n)
-                if let note = n.stagingNote {
-                    Text(note).font(Obs.mono(10)).foregroundStyle(Obs.muted).fixedSize(horizontal: false, vertical: true)
-                }
 
-                Rule("Sleep stages")
+                Rule("Time in each stage")
                 StageBar(n: n)
                 HStack(spacing: 16) {
                     ForEach([("Deep", n.deep_pct), ("Light", n.light_pct), ("REM", n.rem_pct), ("Awake", n.wake_pct)], id: \.0) { name, pct in
@@ -1337,6 +1308,11 @@ struct SleepReport: View {
                                value: "\(Int(m.wasoMin.rounded())) min",
                                detail: "\(n) awakening\(n == 1 ? "" : "s")"))
         }
+        // Different every night: how sure the stager was of the stages it chose.
+        if let confidence = n.staging_confidence_pct {
+            out.append(Finding(icon: "checkmark.seal", tint: Obs.ink, label: "Sleep stage confidence",
+                               value: "\(Int(confidence))%", detail: "average over the night"))
+        }
         return out
     }
 }
@@ -1385,7 +1361,7 @@ private func compactSteps(_ steps: Double?) -> (value: String, unit: String) {
 // window. The timeline can cross midnight and says when its bedtime is estimated.
 private struct MetProfile: View {
     let timeline: WakingActivityTimeline
-    @GestureState private var cursorF: Double? = nil
+    @State private var cursorF: Double? = nil
     private let chartH: CGFloat = 120
 
     private var ticks: [Double] {
@@ -1472,14 +1448,12 @@ private struct MetProfile: View {
                         .allowsHitTesting(false)
                     }
                 }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .updating($cursorF) { g, state, _ in
-                            guard plotW > 0 else { return }
-                            state = Double(max(0, min(1, g.location.x / plotW)))
-                        }
-                )
+                .overlay {
+                    ChartScrub(onMove: { x in
+                        guard plotW > 0 else { return }
+                        cursorF = Double(max(0, min(1, x / plotW)))
+                    }, onEnd: { cursorF = nil })
+                }
             }
             .frame(height: chartH)
             GeometryReader { g in

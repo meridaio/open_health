@@ -25,13 +25,19 @@ struct TodayCard: View {
                         HStack {
                             ObsTag("sleep", icon: "moon.fill")
                             Spacer()
+                            if let score = n.sleep_score?.score {
+                                (Text("score ").foregroundStyle(Obs.ink2)
+                                 + Text("\(Int(score))").fontWeight(.medium).foregroundStyle(Obs.score(score))
+                                 + Text(" ·").foregroundStyle(Obs.ink2))
+                                    .font(Obs.mono(11))
+                            }
                             Text(n.in_bed_h.map { String(format: "%.1fh", $0) } ?? "–")
                                 .font(Obs.mono(11)).foregroundStyle(Obs.ink2)
                             Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Obs.trace)
                         }
                         Text("\(n.start ?? "–") → \(n.end ?? "–")")
                             .font(Obs.mono(12)).foregroundStyle(Obs.ink2)
-                        if n.hasHypnogram { Hypnogram(stages: n.hypnogram!, height: 28) }
+                        if n.hasHypnogram { Hypnogram(stages: n.chartStages, height: 28) }
                         else if let e = n.efficiency {
                             Text("efficiency \(Int(e))%").font(Obs.mono(12))
                                 .foregroundStyle(e >= 85 ? Obs.good : (e < 75 ? Obs.bad : Obs.ink2))
@@ -147,7 +153,7 @@ struct AllDaysView: View {
                     }
                 }
                 if let n = night, n.hasHypnogram {
-                    Hypnogram(stages: n.hypnogram!, height: 12)
+                    Hypnogram(stages: n.chartStages, height: 12)
                 } else if let n = night, let start = n.start, let end = n.end {
                     Text("\(start) → \(end)").font(Obs.mono(10)).foregroundStyle(Obs.muted)
                 }

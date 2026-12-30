@@ -281,8 +281,8 @@ function dayCard(d, ymd) {
     const sp = el("button", "day-part");
     sp.type = "button";
     sp.append(el("div", "dp-head",
-      `<span class="dp-tag">Sleep</span><span class="dp-meta">${esc(n.start || "—")}–${esc(n.end || "—")} · ${num(n.in_bed_h)}h</span><span class="dp-chev"></span>`));
-    if (n.stages && n.stages.length) sp.append(hypnogram(n.stages));
+      `<span class="dp-tag">Sleep</span><span class="dp-meta">${esc(n.start || "—")}–${esc(n.end || "—")} · ${num(n.in_bed_h)}h${n.sleep_score ? ` · score ${num(n.sleep_score.score)}` : ""}</span><span class="dp-chev"></span>`));
+    if (n.stages && n.stages.length) sp.append(hypnogram(n.stages_5min || n.stages));
     const comp = el("div", "breakdown");
     const seg = (l, v) => `<span>${l} <b>${num(v)}%</b></span>`;
     comp.innerHTML = seg("Deep", n.deep_pct) + seg("Light", n.light_pct) + seg("REM", n.rem_pct) + seg("Awake", n.wake_pct);
@@ -979,6 +979,8 @@ function sleepInterpretation(d, n, m) {
     out.push(`REM was ${n.rem_pct}% with first REM ${Math.round(m.rem_latency_min)} min after onset (a short REM latency can signal REM pressure or sleep debt).`);
   if (m.waso_min != null && m.awakenings != null)
     out.push(`You spent ${Math.round(m.waso_min)} min awake across ${m.awakenings} awakening${m.awakenings === 1 ? "" : "s"} after first falling asleep.`);
+  if (n.staging_confidence_pct != null)
+    out.push(`The sleep stages have ${n.staging_confidence_pct}% average confidence for this night.`);
   out.forEach((t) => wrap.append(el("p", "interp-p", t)));
   const sd = d.sleep_debt;
   if (sd && sd.valid && sd.debt_min != null) {
@@ -1105,34 +1107,27 @@ function sleepSection(d, ymd, axis, cursor) {
       "(or set OURA_MODELS_DIR); see dashboard/README.md.");
     sec.append(note);
   }
-  if (staged && n.staging_source === "open_sleep") {
-    const ref = n.staging_reference;
-    sec.append(el("p", "hr-note", "Stages by Open Health's own model" +
-      (n.staging_confidence_pct != null ? ` · ${n.staging_confidence_pct}% average confidence` : "") +
-      (ref && ref.agreement_pct != null ? ` · matches Oura's stages ${ref.agreement_pct}% of the night` : "")));
-  }
   if (staged) sec.append(stageLegend());
   else sec.append(el("p", "hr-note", "Sleep stages are unavailable for this night. The lanes below are what the ring recorded overnight."));
 
   const W = 1000, a = axis.frac(n.start_unix), b = axis.frac(n.end_unix);
   const rows = [];
   if (staged && n.stages_5min && n.stages_5min.length) {
-    // What the official Oura app draws: the same stages in 5-minute blocks, laid
-    // from the first NSSA epoch (floor of bedtime start to the 30 s grid).
+    // the stages in 5-minute blocks, laid from the first staged epoch
     const st5 = n.stages_5min, t0 = n.stages_t0_unix || n.start_unix;
     const a5 = axis.frac(t0), b5 = axis.frac(t0 + st5.length * 300);
     rows.push({
-      label: n.staging_source === "open_sleep" ? "Stages · 5 min" : "Stages · 5 min (Oura app)", summary: "", height: 96, html: hypnoSvg(st5, W, 92, [a5, b5]),
+      label: "Sleep stages", summary: "", height: 96, html: hypnoSvg(st5, W, 92, [a5, b5]),
       valueAt: (t) => {
         const f = axis.frac(t);
         return f < a5 || f >= b5 ? "—" : (STAGE[st5[Math.floor(((f - a5) / Math.max(1e-9, b5 - a5)) * st5.length)]] || {}).name || "";
       },
     });
-  }
-  if (staged) {
+  } else if (staged) {
+    // a signal-only estimate has no 5-minute blocks
     const st = n.stages_full;
     rows.push({
-      label: "Stages", summary: "", height: 96, html: hypnoSvg(st, W, 92, [a, b]),
+      label: "Sleep stages", summary: "", height: 96, html: hypnoSvg(st, W, 92, [a, b]),
       valueAt: (t) => {
         const f = axis.frac(t);
         return f < a || f > b ? "—" : (STAGE[st[Math.round(((f - a) / Math.max(1e-9, b - a)) * (st.length - 1))]] || {}).name || "";
@@ -1226,17 +1221,16 @@ const SCORE_LABELS = {
   awakenings: "Awakenings (>5 min)", architecture: "Stage balance", physiology: "Heart & HRV",
 };
 
-// The sleep score with every component and the paper behind it (iOS: SleepScoreCard).
+// The sleep score with every component (iOS: SleepScoreCard).
 function sleepScoreCard(score) {
   const grid = el("div", "metric-grid");
   grid.innerHTML = (score.components || []).map((c) => {
-    const tip = [c.detail && c.detail.source, c.detail && c.detail.note].filter(Boolean).join(" — ");
-    return `<div class="mc" title="${esc(tip)}"><div class="mc-v">${c.score}</div>` +
+    return `<div class="mc"><div class="mc-v">${c.score}</div>` +
       `<div class="mc-k">${esc(SCORE_LABELS[c.key] || c.key)} · ${Math.round(c.weight * 100)}%</div></div>`;
   }).join("");
   return [
     el("p", "subhead", `Sleep score · ${score.score} / 100`), grid,
-    el("p", "hr-note", `Scored against ${score.basis || "published norms"}. Each part shows its own score and how much it counts.`),
+    el("p", "hr-note", "Each part shows its own score and how much it counts."),
   ];
 }
 
@@ -1517,7 +1511,7 @@ function openDaysBrowser(d, days) {
     left.append(el("div", "dl-sub", ds ? `${kfmt(ds.steps)} steps · ${Math.round(ds.active_kcal)} kcal` : (n ? "sleep only" : "—")));
     row.append(left);
     if (n && n.stages && n.stages.length) {
-      const hyp = hypnogram(n.stages);
+      const hyp = hypnogram(n.stages_5min || n.stages);
       hyp.classList.add("dl-hyp");
       row.append(hyp);
     }

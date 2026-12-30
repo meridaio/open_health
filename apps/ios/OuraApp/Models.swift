@@ -85,21 +85,12 @@ struct NightRow: Codable, Identifiable {
     var breath_rate: Double? = nil
     var sleep_score: SleepScore? = nil
     var id: String { (date ?? "") + (start ?? "") }
+    /// Stages for the small charts on the home and All days.
+    var chartStages: [Int] { stages_5min ?? hypnogram ?? [] }
     var hasHypnogram: Bool { (hypnogram?.count ?? 0) > 1 }
     var isBedtimeManual: Bool { bedtime_manual ?? false }
 }
 struct StagingReference: Codable { var source: String?; var agreement_pct: Double? }
-
-extension NightRow {
-    /// Where this hypnogram came from, for nights staged by our own model.
-    var stagingNote: String? {
-        guard staging_source == "open_sleep" else { return nil }
-        var parts = ["Stages by Open Health's own model"]
-        if let confidence = staging_confidence_pct { parts.append("\(Int(confidence))% average confidence") }
-        if let agreement = staging_reference?.agreement_pct { parts.append("matches Oura's stages \(Int(agreement))% of the night") }
-        return parts.joined(separator: " · ")
-    }
-}
 
 /// One component of the literature-based sleep score, with the paper behind it.
 struct SleepScoreComponent: Codable, Identifiable {
@@ -119,14 +110,6 @@ struct SleepScoreComponent: Codable, Identifiable {
         case "physiology": return "heart & HRV"
         default: return key
         }
-    }
-    var source: String? {
-        if case .string(let text)? = detail?["source"] { return text }
-        return nil
-    }
-    var note: String? {
-        if case .string(let text)? = detail?["note"] { return text }
-        return nil
     }
 }
 

@@ -40,6 +40,11 @@ enum Obs {
         pct < batteryCritical ? alert : (pct < batteryLow ? caution : good)
     }
 
+    /// Sleep score: green from 85, orange under 70.
+    static func score(_ score: Double) -> Color {
+        score >= 85 ? good : (score < 70 ? bad : chart)
+    }
+
     // Back-compat names. `teal` is the quiet chart color; `yellow` is a problem.
     static var teal: Color { chart }
     static var yellow: Color { bad }
