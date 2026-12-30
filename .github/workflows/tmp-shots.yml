@@ -1,0 +1,34 @@
+name: tmp shots
+on:
+  push:
+    branches: [claude/project-thread-4ue13e]
+permissions:
+  contents: read
+jobs:
+  shots:
+    runs-on: macos-26
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: tmpshots-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            tmpshots-${{ hashFiles('Cargo.lock') }}-
+            ios-rust-
+      - run: |
+          brew install xcodegen
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          bash apps/ios/build-xcframework.sh
+      - working-directory: apps/ios/OuraApp
+        run: |
+          xcodegen generate
+          SIMULATOR=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(v["udid"] for k,vs in sorted(d["devices"].items(), reverse=True) if "iOS" in k for v in vs if "iPhone" in v["name"]))')
+          xcodebuild test -project OuraApp.xcodeproj -scheme OuraApp -destination "platform=iOS Simulator,id=$SIMULATOR" CODE_SIGNING_ALLOWED=NO > /tmp/x.log 2>&1; code=$?
+          grep -E "error:|Test Case.*(failed|passed)|TEST" /tmp/x.log | sort -u | tail -80
+          for f in /tmp/shot-*.jpg; do echo "SHOT $f"; base64 -b 900 -i "$f" | sed 's/^/B64 /'; done
+          exit $code
