@@ -83,6 +83,13 @@ impl Streams {
         for (&i, e) in self.epochs.range(start..end.max(start)) {
             out[(i - start) as usize] = *e;
         }
+        // Packets drift against the 30 s clock, so now and then two share an epoch and the
+        // next one is empty. That is not missing data.
+        for i in 1..out.len().saturating_sub(1) {
+            let (before, after) = (out[i - 1], out[i + 1]);
+            out[i].motion = out[i].motion.or(before.motion.filter(|_| after.motion.is_some()));
+            out[i].met = out[i].met.or(before.met.filter(|_| after.met.is_some()));
+        }
         out
     }
 }
@@ -283,6 +290,7 @@ pub fn sessions(db: &Path, streams: &Streams, labels: &[Label], nights: &[Night]
     let taught: Vec<Option<&Judged>> = lesson_keys.iter().map(|k| read.get(k.as_ref()?)?.first()).collect();
     let lessons: Vec<Lesson> = labels.iter().zip(&taught).filter_map(|(l, j)| Some(Lesson { name: l.name.clone(), look: j.as_ref()?.look })).collect();
 
+    let mut shown: Vec<(i64, i64)> = Vec::new();
     let mut out: Vec<Value> = labels.iter().zip(&taught).filter(|(l, _)| l.is_activity()).map(|(l, j)| told(l, *j, tz)).collect();
     for (d, key) in day_keys {
         for j in read.get(&key).into_iter().flatten() {
@@ -290,12 +298,15 @@ pub fn sessions(db: &Path, streams: &Streams, labels: &[Label], nights: &[Night]
             let half = (span.1 - span.0) / 2;
             let asleep: i64 = nights.iter().map(|n| overlap(span, (n.start as i64, n.end as i64))).sum();
             // an activity around midnight is found from both days; it belongs to its middle
-            let elsewhere = day_of((j.start + j.end) / 2) != d;
+            let elsewhere = day_of((j.start + j.end) / 2) != d || shown.iter().any(|&s| overlap(span, s) > half);
             let answered = labels.iter().any(|l| 2 * l.overlap(span.0, span.1) > (span.1 - span.0).min(l.end - l.start));
             if elsewhere || asleep > half || answered {
                 continue;
             }
-            out.extend(found(j, &lessons, tz));
+            if let Some(s) = found(j, &lessons, tz) {
+                shown.push(span);
+                out.push(s);
+            }
         }
     }
     out.sort_by_key(|s| s["start_unix"].as_i64());
@@ -497,6 +508,16 @@ mod tests {
         let got = sessions(&db, &streams, &[mine.clone(), far.clone()], &[nap], 0.0);
         assert_eq!(got.iter().map(|s| s["label"].as_str().unwrap()).collect::<Vec<_>>(), ["yoga", "swimming"]);
         assert_eq!(sessions(&db, &Streams::default(), &[mine, far], &[], 0.0).len(), 2);
+    }
+
+    #[test]
+    fn a_packet_that_drifted_into_its_neighbour_leaves_no_hole_but_a_real_gap_stays() {
+        let mut s = Streams::default();
+        for unix in [30.0, 60.0, 89.0, 121.0, 300.0] {
+            s.push("motion_event", unix + 14.0, &json!({ "avg_x": 0, "avg_y": 0, "avg_z": 1000, "motion_seconds": 9 }));
+        }
+        let seen: Vec<bool> = s.stretch(0, 11).iter().map(|e| e.motion.is_some()).collect();
+        assert_eq!(seen, [true, true, true, true, true, false, false, false, false, true, false]);
     }
 
     #[test]

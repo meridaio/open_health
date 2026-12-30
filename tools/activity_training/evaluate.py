@@ -122,10 +122,8 @@ def show(O, title, **kw):
 
 def external(net, ds, seed=3, only=None):
     """Recordings from datasets that never enter training, embedded in nothing: their own timeline."""
-    out = []
-    for r in load_lab([ds]):
-        if only is not None and r["id"] not in only:
-            continue
+
+    def one(r):
         b = np.array([LAB.get(str(v), ALL) for v in r["y"]], np.int32)
         g = np.random.default_rng(seed)
         ring = sim.Ring(g)
@@ -135,8 +133,22 @@ def external(net, ds, seed=3, only=None):
         h = np.nanmean(r["hr"][: n * 30].reshape(n, 30), 1) if np.isfinite(r["hr"]).any() else np.full(n, np.nan)
         rest = np.nanpercentile(h, 5) - 5 if np.isfinite(h).any() else 60
         x, eb = example(r["sec"], b, np.full(len(b), np.nan), g, ring, real=h, rest=rest)
-        out.append((r["file"], prob(net, x), eb))
-    return out
+        return r["file"], prob(net, x), eb
+
+    return spread(one, [r for r in load_lab([ds]) if only is None or r["id"] in only])
+
+
+def ordinary(net, life):
+    def one(r):
+        n = len(r["pulse"])
+        g = np.random.default_rng(3)
+        ring = sim.Ring(g)
+        d = sim.Ring()
+        ring.thr, ring.gain, ring.off, ring.noise = d.thr, d.gain, d.off, d.noise
+        x, _ = example(r["sec"], r["bits"], np.full(n * 30, np.nan), g, ring, real=r["pulse"], rest=r["rest"])
+        return prob(net, x)
+
+    return spread(one, life)
 
 
 if __name__ == "__main__":
@@ -174,3 +186,9 @@ if __name__ == "__main__":
             {N[i]: (round(M[i, i] / M[i].sum(), 2), int(M[i].sum() / 2)) for i in range(7) if M[i].sum() > 5},
         )
         print(M.astype(int)[M.sum(1) > 0].tolist())
+    O = []  # daily life with a measured pulse, no labels
+    for f in F:
+        O += ordinary(load(f"{ROOT}ckpt/{name}_{f}.pt"), TR.life(f)[1])
+    days = sum(len(p) for p in O) / 2880
+    n = collections.Counter(N[s["k"]] for p in O for s in segments(p))
+    print(f"unlabelled daily life: {days:.0f} days, detections a day", {k: round(v / days, 2) for k, v in n.items()})

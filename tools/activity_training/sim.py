@@ -73,17 +73,25 @@ def motion(sec, ring, rng=None):
 
 
 def fake_pulse(truemet, ring, rng):
-    """Heart rate from the effort behind the label: %HR reserve ~ %VO2 reserve, with lag."""
+    """Heart rate from the effort behind the label: %HR reserve ~ %VO2 reserve, with lag. The effort is only half the
+    story: stress, posture and bad readings were set to give the spread real wrist pulse has at each effort (compare_pulse.py).
+    """
     tgt = ring.rest + 8 + (ring.max - ring.rest) * np.clip((truemet - 1) / (ring.fit - 1), 0, 1)
     a = 1 - np.exp(-30 / rng.uniform(45, 100))
-    w = np.cumsum(rng.normal(0, 1.0, len(tgt)))
-    w -= np.convolve(np.pad(w, 30, "edge"), np.ones(61) / 61, "valid")
-    out = np.empty(len(tgt))
+    n = len(tgt)
+    spread, keep, off = rng.uniform(3, 11), np.exp(-1 / rng.uniform(10, 60)), 0.0  # minutes to half an hour
+    kick = rng.normal(0, spread * np.sqrt(1 - keep**2), n)
+    out = np.empty(n)
     h = tgt[0]
     for i, t in enumerate(tgt):
         h += (t - h) * a
-        out[i] = h
-    return out + w + rng.normal(0, 2, len(tgt))
+        off = off * keep + kick[i]
+        out[i] = h + off * (1.3 if off > 0 else 0.6)
+    out += rng.normal(0, rng.uniform(1, 5), n)
+    for _ in range(rng.poisson(n / 120 * rng.uniform(0, 0.9))):  # the sensor locks on to something else
+        i, k = rng.integers(n), rng.integers(1, 30)
+        out[i : i + k] = ring.rest + rng.uniform(10, 110) + rng.normal(0, 5, len(out[i : i + k]))
+    return np.clip(out, 35, 215)
 
 
 def sample_pulse(hr, ms, rng):

@@ -1618,7 +1618,8 @@ public func setActivityLabel(dbPath: String, editJson: String) -> String {
  * Oura's private ML models (cardiovascular age, activity sessions, NSSA) run only on
  * the desktop. Here [`oura_summary::NoModelRunner`] leaves those fields null while our
  * own pure-Rust sleep stager (`oura-sleep`) still stages nights with enough pulse data
- * (falling back to the ring's own staging when present).
+ * (falling back to the ring's own staging when present) and our activity detector
+ * (`oura-activity`) still fills `activity`.
  *
  * Returns the summary JSON string, or `{ "error": "…" }`.
  */
@@ -1695,7 +1696,7 @@ private var initializationResult: InitializationResult = {
     if (uniffi_oura_core_checksum_func_set_activity_label() != 9170) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_oura_core_checksum_func_summary_json() != 25295) {
+    if (uniffi_oura_core_checksum_func_summary_json() != 18127) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_oura_core_checksum_func_workout_ring_metrics_json() != 26535) {

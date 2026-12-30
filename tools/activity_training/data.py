@@ -128,6 +128,7 @@ class Bouts:
 
     def __init__(s, labs):
         s.by = {}
+        s.life = []  # see load_life
         s.real = {"cycle": [], "sit": []}  # recordings with a measured pulse, kept whole
         for r in labs:
             if r["ds"] == "e4bike":
@@ -295,12 +296,21 @@ def example(sec, b, met, rng, ring=None, real=None, rest=None, over=None, drop=F
 
 
 KINDS = ["walk", "run", "cycle", "strength", "sport", "machine", "decoy"]
-KP = [0.1, 0.18, 0.2, 0.17, 0.12, 0.13, 0.10]
+KP = [0.12, 0.18, 0.15, 0.17, 0.12, 0.12, 0.14]
 T = 360
 
 
 def draw(cap, bouts, rng, insert=None, ring=None):
     """One 3 h training example."""
+    if insert is None and bouts.life and rng.random() < 0.15:
+        r = bouts.life[rng.integers(len(bouts.life))]
+        a = rng.integers(len(r["pulse"]) - T)
+        cut = slice(a * 30, (a + T) * 30)
+        rest = r["rest"] + rng.normal(0, 3)
+        real = r["pulse"][a : a + T]
+        return example(
+            r["sec"][cut], r["bits"][cut], np.full(T * 30, np.nan), rng, ring, real=real, rest=rest, drop=True
+        )
     r = cap[rng.integers(len(cap))]
     n = T * 30
     L = len(r["sec"])
@@ -335,4 +345,29 @@ def prepare(cap):
         r["act"] = np.flatnonzero(
             (r["bits"] & (bits("walk") | GYM) > 0) & (r["bits"] & bits("still") == 0) & (r["bits"] != ALL)
         )[::30]
+        r["act"] = np.r_[r["act"], np.flatnonzero(r["bits"] == bits("vehicle"))[::90]]
     return cap
+
+
+def load_life():
+    """Unlabelled daily life with a measured pulse. While the pulse stays near rest it cannot be a workout; the rest of
+    the time says nothing."""
+    R = load_lab(["bigideas"])
+    lows = {}
+    for r in R:
+        n = len(r["sec"]) // 30
+        x = r["hr"][: n * 30].reshape(n, 30)
+        seen = np.isfinite(x)
+        r["pulse"] = np.where(seen.any(1), np.where(seen, x, 0).sum(1) / np.maximum(seen.sum(1), 1), np.nan)
+        lows.setdefault(r["id"], []).append(np.nanpercentile(r["pulse"], 3) if seen.any() else np.nan)
+    for r in R:
+        r["rest"] = float(np.nanmedian(lows[r["id"]]))
+        calm = np.zeros(len(r["pulse"]), bool)
+        k = 10  # five minutes to each side
+        p = np.pad(r["pulse"], k, constant_values=np.nan)
+        w = np.lib.stride_tricks.sliding_window_view(p, 2 * k + 1)
+        seen = np.isfinite(w).sum(1)
+        calm = (seen > k) & (np.where(np.isfinite(w), w, 0).sum(1) / np.maximum(seen, 1) < r["rest"] + 25)
+        r["bits"] = np.repeat(np.where(calm, ALL & ~GYM, ALL), 30).astype(np.int32)
+        r["sec"] = r["sec"][: len(r["bits"])]
+    return [r for r in R if np.isfinite(r["rest"])]

@@ -39,12 +39,19 @@ def worker(q, cap, bouts, seed, bs):
         q.put((np.stack([e[0] for e in E]), np.stack([e[1] for e in E])))
 
 
+def life(fold):
+    L = load_life()
+    f = folds([r["id"] for r in L])
+    return [r for r in L if f[r["id"]] != fold], [r for r in L if f[r["id"]] == fold]
+
+
 if __name__ == "__main__":
     A = a.parse_args()
     torch.set_num_threads(A.threads)
     torch.manual_seed(A.fold)
     cap, lab, _, _ = split(A.fold)
     bouts = Bouts(lab)
+    bouts.life = life(A.fold)[0]
     q = Queue(24)
     W = [Process(target=worker, args=(q, cap, bouts, 1000 * A.fold + i, A.bs), daemon=True) for i in range(A.procs)]
     [w.start() for w in W]
@@ -54,7 +61,7 @@ if __name__ == "__main__":
     print("params", sum(p.numel() for p in net.parameters()))
     opt = torch.optim.AdamW(net.parameters(), lr=A.lr, weight_decay=0.02)
     sch = torch.optim.lr_scheduler.OneCycleLR(opt, A.lr, total_steps=A.steps, pct_start=0.1)
-    cw = torch.tensor([0.5, 1.2, 0.8, 1.2, 1.6, 1.8, 1.5, 1.4, 1.6])
+    cw = torch.tensor([0.5, 1.2, 0.8, 1.2, 1.6, 1.5, 1.5, 1.4, 1.6])
     t = time.time()
     run = 0
     for i in range(A.steps):
