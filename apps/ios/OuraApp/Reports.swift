@@ -1192,7 +1192,7 @@ struct SleepReport: View {
                 }
                 .buttonStyle(.plain)
 
-                if n.isBedtimeManual || n.raw_start != nil {
+                if n.isBedtimeManual {
                     Button {
                         try? BedtimeOverrideStore.clear(forNightKey: nightKey, night: n)
                         editingBedtime = false
