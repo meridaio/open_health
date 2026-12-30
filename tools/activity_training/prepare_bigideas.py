@@ -1,4 +1,4 @@
-"""BIG IDEAs: a week of unlabelled daily life from 16 people, only to count detections per day."""
+"""BIG IDEAs: a week of unlabelled daily life from 16 people."""
 
 from common import *
 import pandas as pd
