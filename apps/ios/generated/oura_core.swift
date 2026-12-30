@@ -1601,10 +1601,10 @@ public func rmssd(ibiMs: [UInt16]) -> Double {
  * The full dashboard summary — the SAME `build_summary()` JSON the web client
  * renders, computed from the synced SQLite DB. `tz_offset` is hours from UTC.
  *
- * Models (sleep hypnogram / cardiovascular age / activity sessions) run only on the
- * desktop. Here [`oura_summary::NoModelRunner`] yields the signal-derived panels
- * (vitals, activity profile, device & data-health, digest) with model fields null.
- * A night still has a hypnogram when the ring sent its own staging.
+ * Oura's private ML models (cardiovascular age, activity sessions, NSSA) run only on
+ * the desktop. Here [`oura_summary::NoModelRunner`] leaves those fields null while our
+ * own pure-Rust sleep stager (`oura-sleep`) still stages nights with enough pulse data
+ * (falling back to the ring's own staging when present).
  *
  * Returns the summary JSON string, or `{ "error": "…" }`.
  */
@@ -1678,7 +1678,7 @@ private var initializationResult: InitializationResult = {
     if (uniffi_oura_core_checksum_func_rmssd() != 51404) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_oura_core_checksum_func_summary_json() != 27782) {
+    if (uniffi_oura_core_checksum_func_summary_json() != 25295) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_oura_core_checksum_func_workout_ring_metrics_json() != 26535) {
