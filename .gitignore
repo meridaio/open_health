@@ -34,7 +34,11 @@ tools/frida/*.compiled.js
 profile.json
 feature_modes.json
 nssa_cache.json
+open_sleep_cache.json
 
 # Python research/test bytecode
 __pycache__/
 tools/oura_tokens.txt
+
+# sleep-staging training data and checkpoints (tools/sleep_training)
+sleep_work/

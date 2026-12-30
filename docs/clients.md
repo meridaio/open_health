@@ -39,9 +39,11 @@ metric there once and both clients receive it in the JSON.
 | Digest headline | `load()` digest | `RootView` digest | `digest` | — |
 | Vitals (HRV/RHR/temp/SpO₂) | `renderTiles` / `VitalCell`-like | `VitalCell` | `vitals`, `nights[]` | — |
 | **Unified day (night + activity)** | `renderDay`, `dayCard` | `TodayCard` | `nights[]`, `activity*` | — |
-| **Full-page sleep report** (polysomnograph + clinical metrics + interpretation) | `openDayPage`→`sleepReport`, `polysomnograph`, `hypnoSvg` | `DayReportView`→`SleepReport`, `Polysomnograph` (Reports.swift) | `nights[].{stages_full,series,metrics}` | Web: NSSA · iOS: ring's own staging |
+| **Full-page sleep report** (polysomnograph + clinical metrics + interpretation) | `openDayPage`→`sleepReport`, `polysomnograph`, `hypnoSvg` | `DayReportView`→`SleepReport`, `Polysomnograph` (Reports.swift) | `nights[].{stages_full,series,metrics}` | our own (`crates/oura-sleep`) |
 | **Sleep debt** (14-day card + cumulative debt / total sleep detail) | `renderSleepDebt`→`openSleepDebt` | `SleepDebtCard`→`SleepDebtDetail` | `sleep_debt`, grouped by wake date including naps | same as the sleep report |
 | **Full-page activity report** (24h MET profile + intensity metrics) | `openDayPage`→`activityReport`, `metProfileSvg` | `DayReportView`→`ActivityReport`, `MetProfile` (Reports.swift) | `activity_profile`, `activity_daily` (web also `activity`) | — (detected sessions are web-only) |
+| **Sleep stages from our own model** (source, confidence, agreement with Oura) | `sleepSection` note | `NightRow.stagingNote` | `nights[].{staging_source,staging_confidence_pct,staging_reference}` | `crates/oura-sleep` (shared Rust, no runner) |
+| **Sleep score** with its parts | `sleepScoreCard` | `SleepScoreCard` | `nights[].sleep_score` | — |
 | Stage breakdown | `stageBar` | `StageBreakdown` | `nights[].{deep,light,rem,wake}_pct` | same as the sleep report |
 | **Autonomic recovery by stage** (mean HR/HRV in deep/light/REM) | `sleepReport` autonomic grid | `SleepReport` `autonomicGrid` | `nights[].autonomic` | — (needs a hypnogram) |
 | **Cardiovascular age** | `renderCardio` | not on iOS | `cardio` | CVA |
@@ -89,6 +91,13 @@ a nap doesn't shadow the real sleep.
   syncs on `.onAppear` / `scenePhase == .active`, with `IdleTimerLock` keeping the foreground
   app awake mid-drain.
 
+## Sleep stages: one shared stager
+
+`oura-summary` stages every night that has enough pulse with our own model
+(`crates/oura-sleep`, see [open-sleep-staging.md](algorithms/open-sleep-staging.md)), so the web and
+iOS get the same `stages_full` with `staging_source: "open_sleep"`. Both show it verbatim: neither
+client smooths or refines it. Oura's stages, where present, only feed `staging_reference`.
+
 ## Sleep metrics: two code paths, one algorithm — keep them in sync
 
 The clinical sleep metrics (onset/REM latency, WASO, awakenings, cycles, fragmentation) are
@@ -98,9 +107,9 @@ web, and in Swift (`Reports.swift` `Sleep.metrics` / `Sleep.smooth`), which iOS 
 hypnogram in the same JSON. If you change the smoothing window or a metric definition, change
 **both** implementations.
 
-**The hypnogram itself** comes from `build_summary`. On the web it is NSSA when the Python
-runner is set up, then the ring's own staging, then an estimate from the signals. iOS has only
-the ring's own staging, so a night the ring did not stage has no hypnogram there.
+**The hypnogram itself** comes from `build_summary`: our own model first. A night with too little
+pulse for it uses NSSA on the web when the Python runner is set up, then the ring's own staging,
+then an estimate from the signals. iOS has only the ring's own staging to fall back on.
 
 **Sleep debt** is computed once, in Rust (`sleep_debt_summary`), and both clients read it from
 `sleep_debt`. It groups every sleep session by wake date, including naps in that day's total,
@@ -124,7 +133,7 @@ recovery — which is why Oura's own app has no per-night HRV trend either.
 
 - **Everything that needs one of Oura's ML models**: cardiovascular age, detected activity
   sessions, the NSSA hypnogram and Oura's illness model. **Deliberately web-only**: the iOS app
-  runs no models. It shows the ring's own hypnogram and the model-free symptom radar instead.
+  has no model runtime. It shows the shared hypnogram and the model-free symptom radar instead.
 - **Signal-estimated hypnogram**: the web estimates stages for a night that nothing else staged.
 - **Advanced & debugging**: on-ring feature toggles (`/api/feature`) and the per-type
   event stream. Profile editing is native on iOS, including optional health

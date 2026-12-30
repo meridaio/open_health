@@ -68,7 +68,7 @@ fn main() {
             efficiency_pct: efficiency,
             onset_latency_min: column(row, "Sleep Latency").map(|s| s / 60.0),
             waso_min: column(row, "Awake Time").map(|s| s / 60.0),
-            awakenings: None, // the trends export does not carry an awakening count
+            long_awakenings: None, // the trends export does not carry an awakening count
             deep_pct: column(row, "Deep Sleep Duration")
                 .zip(bedtime_s)
                 .map(|(deep, bed)| deep / bed * 100.0),

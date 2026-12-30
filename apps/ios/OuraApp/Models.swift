@@ -55,6 +55,10 @@ struct NightRow: Codable, Identifiable {
     var stages: [Int]? = nil
     var stages_full: [Int]? = nil
     var staging_source: String? = nil
+    /// How sure our own stager was, averaged over the night.
+    var staging_confidence_pct: Double? = nil
+    /// Oura's staging of the same night, when the ring sent one, and how far it agrees.
+    var staging_reference: StagingReference? = nil
     /// The official app's main chart: 30 s stages folded into 5-minute blocks.
     var stages_5min: [Int]? = nil
     /// Wall-clock start (unix s) of the first staged epoch.
@@ -84,6 +88,19 @@ struct NightRow: Codable, Identifiable {
     var hasHypnogram: Bool { (hypnogram?.count ?? 0) > 1 }
     var isBedtimeManual: Bool { bedtime_manual ?? false }
 }
+struct StagingReference: Codable { var source: String?; var agreement_pct: Double? }
+
+extension NightRow {
+    /// Where this hypnogram came from, for nights staged by our own model.
+    var stagingNote: String? {
+        guard staging_source == "open_sleep" else { return nil }
+        var parts = ["Stages by Open Health's own model"]
+        if let confidence = staging_confidence_pct { parts.append("\(Int(confidence))% average confidence") }
+        if let agreement = staging_reference?.agreement_pct { parts.append("matches Oura's stages \(Int(agreement))% of the night") }
+        return parts.joined(separator: " · ")
+    }
+}
+
 /// One component of the literature-based sleep score, with the paper behind it.
 struct SleepScoreComponent: Codable, Identifiable {
     var key: String
