@@ -48,7 +48,7 @@ there is **no 2.8 release**. The venv torch must match the `tch` pin, and torch
 ## Android parity
 
 The decompiled Android app uses this same 3.1.11 model. Its important preprocessing
-steps are now mirrored here and in iOS:
+steps are mirrored here:
 
 - one inference per local calendar day; model time is minutes since local midnight;
 - a 10-minute minimum duration;
@@ -63,8 +63,8 @@ an immersion interval is classified `swimming` 0.99.
 ## Days the model cannot evaluate
 
 Two input shapes make AAD 3.1.11 throw inside its preprocessor instead of returning no
-workouts, so both runners (`tools/run_activity_model.py` and iOS `ActivityModel`) guard
-them identically:
+workouts, so `tools/run_activity_model.py` guards
+against them:
 
 - **A channel with no sample inside the MET span.** The model clips every series to its
   valid window and then indexes the (now empty) tensor. A NaN placeholder row is placed
@@ -72,13 +72,10 @@ them identically:
   as missing data.
 - **Fewer than 10 worn MET minutes before the last motion sample** (`min_valid_mets`,
   `non_wear_met_threshold = 0.2`). The valid window collapses to minute 0 and `met[0, 0]`
-  is read from an empty tensor when the day's MET starts later. `model_would_reject` /
-  `isDegenerate` mirror `get_last_valid_time` and return no sessions for such a day.
+  is read from an empty tensor when the day's MET starts later. `model_would_reject`
+  mirrors `get_last_valid_time` and returns no sessions for such a day.
 - **Duplicate MET minutes** (the ring resends a bucket across a clock re-anchor) trip the
-  resampler with `index_copy_()`; both runners keep one value per minute, last write wins.
-
-On iOS a day the model still rejects is cached as failed under its input fingerprint and
-skipped, so one bad day never blocks the rest of the history or reruns on every launch.
+  resampler with `index_copy_()`; the runner keeps one value per minute, last write wins.
 
 ## I/O contract (as implemented)
 

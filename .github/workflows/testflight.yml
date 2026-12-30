@@ -4,9 +4,8 @@ name: TestFlight
 # archive, signs it with automatic provisioning driven by an App Store Connect
 # API key (no certificate/profile secrets, no local Mac), and uploads it.
 #
-# The archived target is the MODEL-FREE project-ci.yml spec: Rust OuraCore
-# xcframework + Swift app, no libtorch / .ptl models / bundled oura.db. That is
-# enough for BLE ring sync + Research Export (the timestamp-anchoring fix).
+# The archived target is the project.yml spec: Rust OuraCore xcframework + Swift app,
+# no bundled oura.db.
 #
 # Required repository secrets (Settings → Secrets and variables → Actions):
 #   APPSTORE_CONNECT_KEY_ID        App Store Connect API key id (10 chars)
@@ -105,9 +104,9 @@ jobs:
       - name: Build Rust OuraCore xcframework (device + simulator)
         run: bash apps/ios/build-xcframework.sh
 
-      - name: Generate Xcode project (model-free spec)
+      - name: Generate Xcode project
         working-directory: apps/ios/OuraApp
-        run: xcodegen generate --spec project-ci.yml
+        run: xcodegen generate
 
       - name: Archive (device, Release, automatic signing)
         working-directory: apps/ios/OuraApp

@@ -1,67 +1,6 @@
 import SwiftUI
 import UIKit
 
-// Activity type → a clean SF Symbol. Keyword-matched so the ~40 AAD behaviour labels all
-// resolve to a sensible figure.* glyph; unknowns fall back to a neutral cardio symbol.
-func activitySymbol(_ label: String) -> String {
-    let l = label.lowercased()
-    switch true {
-    case l.contains("run"): return "figure.run"
-    case l.contains("walk"): return "figure.walk"
-    case l.contains("hik"): return "figure.hiking"
-    case l.contains("cycl"), l.contains("bik"): return "figure.outdoor.cycle"
-    case l.contains("swim"): return "figure.pool.swim"
-    case l.contains("row"): return "figure.rower"
-    case l.contains("core"): return "figure.core.training"
-    case l.contains("strength"): return "figure.strengthtraining.traditional"
-    case l.contains("cross train"): return "figure.cross.training"
-    case l.contains("yoga"): return "figure.yoga"
-    case l.contains("pilates"): return "figure.pilates"
-    case l.contains("hiit"), l.contains("interval"): return "figure.highintensity.intervaltraining"
-    case l.contains("elliptical"): return "figure.elliptical"
-    case l.contains("box"): return "figure.boxing"
-    case l.contains("martial"): return "figure.martial.arts"
-    case l.contains("danc"): return "figure.dance"
-    case l.contains("basketball"): return "figure.basketball"
-    case l.contains("soccer"): return "figure.soccer"
-    case l.contains("football"): return "figure.american.football"
-    case l.contains("baseball"): return "figure.baseball"
-    case l.contains("volleyball"): return "figure.volleyball"
-    case l.contains("tennis"), l.contains("padel"), l.contains("badminton"): return "figure.tennis"
-    case l.contains("hockey"): return "figure.hockey"
-    case l.contains("surf"): return "figure.surfing"
-    case l.contains("snowboard"): return "figure.snowboarding"
-    case l.contains("ski"): return "figure.skiing.crosscountry"
-    case l.contains("horse"): return "figure.equestrian.sports"
-    case l.contains("stretch"): return "figure.flexibility"
-    case l.contains("climb"): return "figure.climbing"
-    case l.contains("golf"): return "figure.golf"
-    case l.contains("meditat"): return "figure.mind.and.body"
-    case l.contains("fitness"): return "figure.strengthtraining.functional"
-    default: return "figure.mixed.cardio"
-    }
-}
-
-// Capitalise an activity label's first letter for display.
-func actLabel(_ s: String) -> String { s.isEmpty ? s : s.prefix(1).uppercased() + s.dropFirst() }
-
-// A labelled activity/workout row: clean SF Symbol + name, duration + start time.
-struct SessionRow: View {
-    let label: String
-    let durationMin: Int
-    let startHM: String
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: activitySymbol(label)).font(.system(size: 14))
-                .foregroundStyle(Obs.ink2).frame(width: 20)
-            Text(actLabel(label)).font(Obs.mono(13, .medium)).foregroundStyle(Obs.ink)
-            Spacer()
-            Text("\(durationMin) min").font(Obs.mono(12)).foregroundStyle(Obs.ink2)
-            Text(startHM).font(Obs.mono(11)).foregroundStyle(Obs.muted)
-        }
-    }
-}
-
 // ── reusable readout + chart components ───────────────────────────────────────
 struct Sparkline: View {
     let series: [Double]

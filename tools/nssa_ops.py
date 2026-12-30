@@ -3,8 +3,7 @@
 
 Two implementations of each op, kept bit-identical by tools/test_nssa_ops.py:
 * a pure-Python reference (below), transcribed from the arm64 code;
-* apps/ios/OuraApp/NssaOps.c — the same C the iOS app compiles — built on first use
-  with the system C compiler and loaded through ctypes. Set OURA_NSSA_PURE=1 to force
+* tools/nssa_ops.c, built on first use with the system C compiler and loaded through ctypes. Set OURA_NSSA_PURE=1 to force
   the Python path (it is ~50x slower on the biquad).
 Semantics and addresses: docs/algorithms/sleep-staging.md.
 
@@ -25,7 +24,7 @@ from _common import resolve_models_dir
 from nssa_classifier import CLASSIFIER_NAME, Forest
 
 REPO = Path(__file__).resolve().parent.parent
-C_SOURCE = REPO / "apps" / "ios" / "OuraApp" / "NssaOps.c"
+C_SOURCE = REPO / "tools" / "nssa_ops.c"
 
 _LIB = torch.library.Library("oura_ops", "DEF")
 _LIB.define("oura_create_windows(Tensor timestamps, float window_s) -> (Tensor, Tensor)")
@@ -40,7 +39,7 @@ _native = None
 
 
 def native():
-    """ctypes handle on NssaOps.c compiled for this machine, or None."""
+    """ctypes handle on nssa_ops.c compiled for this machine, or None."""
     global _native
     if _native is not None:
         return _native or None

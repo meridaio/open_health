@@ -9,8 +9,8 @@ decrypts all the .enc assets locally with the documented recipe:
     [12-byte IV][AES-256-GCM ciphertext + 16-byte tag]
 
 The GCM tag verifies which captured key is right, so nothing is guessed. Decrypted models
-land in notes/models/ (gitignored), where docs/model-runners.md and tools/export_mobile.py
-expect them. The key is written only to a 0600 file, never printed.
+land in notes/models/ (gitignored), where docs/model-runners.md
+expects them. The key is written only to a 0600 file, never printed.
 
     python tools/frida/capture_model_key.py     # attach, capture, decrypt everything
 """
@@ -145,7 +145,6 @@ def main() -> int:
         else:
             print(f"  ! {name}: no captured key decrypts it (different label?)")
     print(f"decrypted {ok}/{len(assets)} models into {MODELS_OUT}")
-    print("Next: python tools/export_mobile.py   (produces the .ptl for on-device use)")
     return 0
 
 

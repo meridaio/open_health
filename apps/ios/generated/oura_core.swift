@@ -1601,11 +1601,10 @@ public func rmssd(ibiMs: [UInt16]) -> Double {
  * The full dashboard summary — the SAME `build_summary()` JSON the web client
  * renders, computed from the synced SQLite DB. `tz_offset` is hours from UTC.
  *
- * Models (sleep hypnogram / cardiovascular age / activity sessions) use a
- * [`oura_summary::ModelRunner`]; on-device we'll pass the `.ptl` torch runner.
- * For now [`oura_summary::NoModelRunner`] yields the signal-derived panels
- * (vitals, cardio trend, activity profile, device & data-health, digest) — most
- * of the dashboard — with model fields null until the torch runner is wired.
+ * Models (sleep hypnogram / cardiovascular age / activity sessions) run only on the
+ * desktop. Here [`oura_summary::NoModelRunner`] yields the signal-derived panels
+ * (vitals, activity profile, device & data-health, digest) with model fields null.
+ * A night still has a hypnogram when the ring sent its own staging.
  *
  * Returns the summary JSON string, or `{ "error": "…" }`.
  */

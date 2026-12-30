@@ -1,6 +1,6 @@
-// See NssaOps.h. Transcribed from libalgos.so (Oura Android 7.18.0); every
+// See nssa_ops.h. Transcribed from libalgos.so (Oura Android 7.18.0); every
 // comparison and rounding step mirrors the arm64 code so results are bit-identical.
-#include "NssaOps.h"
+#include "nssa_ops.h"
 
 #include <math.h>
 #include <stddef.h>

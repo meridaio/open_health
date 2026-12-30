@@ -3,8 +3,7 @@ import Foundation
 // ── the shared build_summary() JSON, decoded (same contract as the web client) ──
 // SIBLING CLIENT: the web dashboard (dashboard/web/app.js) renders the SAME summary
 // JSON. A user-facing change here usually belongs there too — see the feature map in
-// docs/clients.md. New computed fields go in crates/oura-summary; new
-// models get an on-device path (TorchBridge.mm + *Model.swift) AND a Python runner.
+// docs/clients.md. New computed fields go in crates/oura-summary.
 
 struct Trend: Codable {
     var series: [Double] = []
@@ -19,9 +18,8 @@ struct LatestVital: Codable {
     var at_unix: Int64?
 }
 struct Vitals: Codable { var hrv = Trend(); var rhr = Trend(); var hr: LatestVital? }
-// per-night raw signal series (from build_summary event accumulation — present in BOTH
-// the model-free and on-device builds; each covers the whole night so index→time is a
-// shared axis across lanes). Feeds the polysomnograph lanes.
+// per-night raw signal series (from build_summary event accumulation; each covers the
+// whole night so index→time is a shared axis across lanes). Feeds the polysomnograph lanes.
 struct NightSeries: Codable {
     var hr: [Double] = []
     var hrv: [Double] = []
@@ -50,7 +48,7 @@ struct NightRow: Codable, Identifiable {
     var wake_ymd: String?; var start_unix: Int64?; var end_unix: Int64?; var clock_source: String?
     var in_bed_h: Double?; var hrv_ms: Double?; var rhr: Double?
     var skin_temp: Double?; var spo2_mean: Double?
-    // model-derived (present once the hypnogram runner is wired): per-30s stage codes
+    // present when the ring sent its own sleep staging: per-30s stage codes
     // 1=deep 2=light 3=rem 4=wake, the stage percentages, and efficiency.
     var deep_pct: Double?; var light_pct: Double?; var rem_pct: Double?
     var wake_pct: Double?; var efficiency: Double?
@@ -59,12 +57,11 @@ struct NightRow: Codable, Identifiable {
     var staging_source: String? = nil
     /// The official app's main chart: 30 s stages folded into 5-minute blocks.
     var stages_5min: [Int]? = nil
-    /// Wall-clock start (unix s) of the first NSSA epoch.
+    /// Wall-clock start (unix s) of the first staged epoch.
     var stages_t0_unix: Double? = nil
     var staging_coverage_pct: Double? = nil
     var staging_complete: Bool? = nil
     var captured_unix: Int64? = nil
-    var stagingKey: String { "\(start_ds ?? 0):\(start_unix ?? captured_unix ?? 0)" }
     var hypnogram: [Int]? { stages_full ?? stages }
     /// Stages for metrics: Oura's hypnograms verbatim, our signal estimate smoothed
     /// (mirrors oura-summary's is_oura_staging / smooth_stages split).
@@ -86,10 +83,6 @@ struct NightRow: Codable, Identifiable {
     var id: String { (date ?? "") + (start ?? "") }
     var hasHypnogram: Bool { (hypnogram?.count ?? 0) > 1 }
     var isBedtimeManual: Bool { bedtime_manual ?? false }
-    var hasSignals: Bool {
-        !(series_t?.hr.isEmpty ?? true) || !(series?.hr.isEmpty ?? true)
-            || !(series_t?.motion.isEmpty ?? true) || !(series?.motion.isEmpty ?? true)
-    }
 }
 /// One component of the literature-based sleep score, with the paper behind it.
 struct SleepScoreComponent: Codable, Identifiable {
@@ -160,14 +153,6 @@ enum JSONValue: Codable {
 
 struct DailyStat: Codable { var active_kcal: Double?; var total_kcal: Double?; var steps: Double?; var distance_m: Double? }
 struct Profile: Codable { var sex: String?; var age: Double?; var height_m: Double?; var weight_kg: Double?; var ring_size: Double? }
-// a detected activity session (on-device automatic_activity_detection)
-struct WorkoutSession: Identifiable, Codable {
-    let start: String; let end: String; let durationMin: Int; let label: String; let isWorkout: Double
-    var id: String { start + label }
-    var dayLabel: String { String(start.prefix(10)) }      // YYYY-MM-DD
-    var startHM: String { String(start.suffix(5)) }        // HH:MM
-}
-struct Cardio: Codable { var vascular_age: Double?; var chronological_age: Double?; var pwv_ms: Double?; var segments: Int? }
 struct Fitness: Codable { var vo2max: Double? }
 struct SleepDebtDay: Codable, Identifiable {
     var date: String
@@ -201,8 +186,8 @@ struct Device: Codable {
     var total_events: Int?; var raw_events: Int?; var decoded_events: Int?
     var synced: String?; var synced_hm: String?
 }
-// Symptom Radar (on-device illness detection). Mirrors the web summary's `illness`
-// block; computed on-device by IllnessModel so it isn't part of the FFI JSON.
+// Symptom Radar: the summary's `symptoms` block, last night against your own baseline
+// (crates/oura-summary/src/symptoms.rs).
 struct IllnessBiomarker: Identifiable, Codable {
     let type: String        // AverageBreath | LowestHeartRate | AverageHrv | TemperatureDeviation
     let value: Double
@@ -292,8 +277,6 @@ struct UndatedNight: Codable {
     var reason: String?; var recoverable: Bool?
 }
 struct Summary: Codable {
-    var analysis_digest: String? = nil
-    var analysis_version: Int? = nil
     var digest: String?
     var device: Device?
     var nights: [NightRow] = []
@@ -302,21 +285,12 @@ struct Summary: Codable {
     var activity_profile: [String: [Double]] = [:]   // date → 96 × 15-min mean MET-above-rest
     var activity_daily: [String: DailyStat] = [:]     // date → steps / active-kcal / total-kcal
     var profile: Profile?
-    var cardio: Cardio?
     var fitness: Fitness?
     var sleepDebt: SleepDebtSummary?
-    var illness: IllnessResult?           // on-device only (torch Symptom Radar; not in the JSON)
-    /// Model-free Symptom Radar from the shared core — same biomarkers, same shape,
-    /// judged against your own baseline. Used when the torch model is not present.
     var symptoms: IllnessResult?
-    var workouts: [WorkoutSession] = []   // on-device only (not in the JSON)
-    var modelErrors: [String] = []        // on-device model failures (not in the JSON)
     var error: String?
-    // `workouts`/`modelErrors` are filled on-device (not in the FFI JSON), so keep them
-    // out of decoding.
     enum CodingKeys: String, CodingKey {
-        case analysis_digest, analysis_version
-        case digest, device, nights, clock, vitals, activity_profile, activity_daily, profile, cardio, fitness, error
+        case digest, device, nights, clock, vitals, activity_profile, activity_daily, profile, fitness, error
         case symptoms
         case sleepDebt = "sleep_debt"
     }
@@ -327,8 +301,6 @@ struct Summary: Codable {
     /// Summary that carries the message instead of a generic "decode failed".
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        analysis_digest = try? c.decodeIfPresent(String.self, forKey: .analysis_digest)
-        analysis_version = try? c.decodeIfPresent(Int.self, forKey: .analysis_version)
         digest = try? c.decodeIfPresent(String.self, forKey: .digest)
         device = try? c.decodeIfPresent(Device.self, forKey: .device)
         nights = (try? c.decodeIfPresent([NightRow].self, forKey: .nights)) ?? []
@@ -337,7 +309,6 @@ struct Summary: Codable {
         activity_profile = (try? c.decodeIfPresent([String: [Double]].self, forKey: .activity_profile)) ?? [:]
         activity_daily = (try? c.decodeIfPresent([String: DailyStat].self, forKey: .activity_daily)) ?? [:]
         profile = try? c.decodeIfPresent(Profile.self, forKey: .profile)
-        cardio = try? c.decodeIfPresent(Cardio.self, forKey: .cardio)
         fitness = try? c.decodeIfPresent(Fitness.self, forKey: .fitness)
         sleepDebt = try? c.decodeIfPresent(SleepDebtSummary.self, forKey: .sleepDebt)
         symptoms = try? c.decodeIfPresent(IllnessResult.self, forKey: .symptoms)
@@ -348,13 +319,6 @@ struct Summary: Codable {
 }
 
 extension Summary {
-    /// Whichever Symptom Radar this build has: the on-device torch model when the
-    /// `.ptl` is bundled, the shared core's baseline comparison otherwise.
-    var symptomRadar: IllnessResult? {
-        if let illness, illness.available { return illness }
-        return symptoms
-    }
-
     // The calendar date you WOKE from a night. Nights are labelled by onset date (the
     // evening you went to bed), so an overnight sleep crossing midnight belongs to the
     // next day's morning. Pairing a day with the sleep you woke from — not the sleep you
@@ -390,9 +354,6 @@ extension Summary {
         let cands = nights.filter { wakeYmd($0) == day }
         if let best = cands.max(by: { ($0.in_bed_h ?? 0) < ($1.in_bed_h ?? 0) }) { return best }
         return nights.first { $0.ymd == nil && ($0.date ?? "").hasSuffix(String(day.suffix(5))) }
-    }
-    func workoutsOn(_ day: String) -> [WorkoutSession] {
-        workouts.filter { $0.isWorkout >= 0.5 && $0.dayLabel == day }
     }
 
     /// One value per wake-date (longest night wins), oldest first — feeds vital trend charts.

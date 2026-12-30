@@ -8,7 +8,7 @@ FUTURE_SLACK_S = 6 * 3600
 # Two anchors of one boot must agree on the counter rate (10 ds/s plus drift). A fresh
 # ring's first days ran the counter erratically (weeks of ds in an hour), so nothing
 # between two disagreeing anchors has a calendar day. Mirrors ANCHOR_AGREEMENT_* in
-# crates/oura-summary/src/ring_time.rs and EventStore.RingClock on iOS.
+# crates/oura-summary/src/ring_time.rs.
 ANCHOR_AGREEMENT_S = 30 * 60
 ANCHOR_AGREEMENT_FRACTION = 0.02
 

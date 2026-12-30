@@ -1,8 +1,8 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-// The SwiftUI screens for OuraApp. Data types live in Models.swift, the model/FFI
-// orchestration in Core.swift, the reusable charts/cells in Components.swift, and the
+// The SwiftUI screens for OuraApp. Data types live in Models.swift, the FFI
+// call and summary cache in Core.swift, the reusable charts/cells in Components.swift, and the
 // full-page sleep/activity reports in Reports.swift.
 // SIBLING CLIENT: the web dashboard (dashboard/web/app.js) renders the SAME summary
 // JSON — a user-facing change here usually belongs there too (docs/clients.md).
@@ -44,7 +44,7 @@ struct TodayCard: View {
                     .padding(.vertical, 16)
             }
 
-            // activity — tap for the movement ridge + steps/kcal + this day's workouts
+            // activity — tap for the movement ridge + steps/kcal
             Button(action: onActivity) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
@@ -62,9 +62,6 @@ struct TodayCard: View {
                             nowFraction: Summary.dayNowFraction(for: day, now: now)
                         )
                     }
-                    ForEach(Array(s.workoutsOn(day).prefix(2))) { w in
-                        SessionRow(label: w.label, durationMin: w.durationMin, startHM: w.startHM)
-                    }
                 }
                 .contentShape(Rectangle())
             }.buttonStyle(.plain)
@@ -76,7 +73,6 @@ struct TodayCard: View {
 // "show all days" → a page listing every day; tap one for its full report.
 struct AllDaysView: View {
     let s: Summary
-    @Environment(\.dayAnalysis) private var analysis
 
     private static let ymd: DateFormatter = {
         let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"; return f
@@ -101,7 +97,6 @@ struct AllDaysView: View {
     }
 
     var body: some View {
-        let s = analysis?.summary ?? s
         ZStack {
             Obs.canvas.ignoresSafeArea()
             ScrollView {
@@ -847,15 +842,9 @@ struct RootView: View {
     @State private var automaticSyncRequested = false
     @State private var reloadPending = false
     @StateObject private var ring = RingSync()
-    @StateObject private var modelProgress = ModelProgress()
+    @StateObject private var loadProgress = LoadProgress()
     private func f(_ v: Double?, _ fallback: String = "–") -> String {
         v.map { "\(Int($0))" } ?? fallback
-    }
-    private func relAge(_ diff: Double) -> String {
-        let a = abs((diff * 10).rounded() / 10)
-        if diff < -0.05 { return "\(a) yr younger" }
-        if diff > 0.05 { return "\(a) yr older" }
-        return "in line"
     }
     private func localDay(_ date: Date = Date()) -> String {
         let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
@@ -899,13 +888,10 @@ struct RootView: View {
             SyncView(ring: ring, onSynced: refreshAfterSync, onReset: resetAndReload)
         }
         .sheet(isPresented: $showProfile) { ProfileSettingsView(profile: s?.profile, onSaved: refreshDerivedData) }
-        #if TORCH
-        .environment(\.dayAnalysis, DayAnalysisContext(summary: s,
-            isBusy: isRefreshingSummary || ring.busy, refresh: refreshDayAnalysis))
-        #endif
+        .environment(\.reloadSummary, refreshDerivedData)
         .onAppear {
             // A cached summary makes launch immediate; this forced load replaces it
-            // with SQLite + model output without blanking the existing Today card.
+            // with the current SQLite data without blanking the existing Today card.
             reloadWorkouts()
             requestAutomaticSync()
         }
@@ -981,22 +967,16 @@ struct RootView: View {
 
     private func resetAndReload() {
         SummaryCache.clear()
-        #if TORCH
-        ModelCacheStore.clearAll()
-        #endif
         reload()
     }
 
-    /// Profile changes affect CVA and activity inference, but do not invalidate the
-    /// summary already on screen. Keep the last complete result visible until every
-    /// derived model has finished, avoiding a transient sleep-debt regression.
+    /// A profile or bedtime edit changes derived values, but does not invalidate the
+    /// summary already on screen. Keep it visible until the new one is ready.
     private func refreshDerivedData() {
         load(force: true, clearCurrent: false)
     }
 
-    /// New ring events invalidate every derived view. In particular this reruns AAD
-    /// after the database transaction has completed, so newly accumulated movement
-    /// cannot leave yesterday's activity sessions cached on screen.
+    /// New ring events invalidate every derived view.
     private func refreshAfterSync(_ report: SyncReport) {
         guard report.inserted > 0 else { return }
         load(force: true, clearCurrent: false)
@@ -1017,58 +997,6 @@ struct RootView: View {
         }
     }
 
-    #if TORCH
-    @MainActor private func refreshDayAnalysis(_ request: DayAnalysisRequest) async -> String? {
-        guard !isRefreshingSummary, !ring.busy, let previous = s else {
-            return "Wait for sync and analysis to finish, then try again."
-        }
-        guard WorkCoordinator.shared.available else { return "Keep the app open to refresh analysis." }
-        let run = WorkCoordinator.shared.newAnalysis()
-        loadGeneration += 1
-        let generation = loadGeneration
-        isRefreshingSummary = true
-        defer {
-            if reloadPending {
-                reloadPending = false
-                load(force: true, clearCurrent: false)
-            }
-        }
-        modelProgress.begin(generation)
-        let progress = modelProgress.sink(generation)
-        await WorkGate.shared.acquire()
-        guard !run.isCancelled, WorkCoordinator.shared.available else {
-            await WorkGate.shared.release()
-            WorkCoordinator.shared.finishAnalysis(run)
-            if generation == loadGeneration { isRefreshingSummary = false }
-            return "Refresh paused. Keep the app open and try again."
-        }
-        IdleTimerLock.acquire("models")
-        dlog("models", "refresh start day=\(request.day) kind=\(request.kind.rawValue) run=\(run.id)")
-        let result: (summary: Summary, error: String?) = await withCheckedContinuation { completion in
-            DispatchQueue.global(qos: .userInitiated).async {
-                completion.resume(returning: run.perform {
-                    Core.refreshAnalysis(previous, request: request, progress: progress)
-                })
-            }
-        }
-        let canPublish = generation == loadGeneration && !run.isCancelled && WorkCoordinator.shared.available
-        if canPublish && result.error == nil {
-            s = result.summary
-            SummaryCache.save(result.summary)
-            HealthExport.shared.push(result.summary)
-        }
-        if generation == loadGeneration {
-            isRefreshingSummary = false
-            modelProgress.report(generation, nil)
-        }
-        IdleTimerLock.release("models")
-        WorkCoordinator.shared.finishAnalysis(run)
-        await WorkGate.shared.release()
-        dlog("models", "refresh end day=\(request.day) kind=\(request.kind.rawValue) cancelled=\(run.isCancelled)")
-        return canPublish ? result.error : "Refresh paused. Keep the app open and try again."
-    }
-    #endif
-
     private func load(force: Bool = false, clearCurrent: Bool = false) {
         guard force || s == nil else { return }
         // Lifecycle notifications and sync completion can request the same load.
@@ -1077,11 +1005,9 @@ struct RootView: View {
         let run = WorkCoordinator.shared.newAnalysis()
         loadGeneration += 1
         let generation = loadGeneration
-        let previous = clearCurrent ? nil : s
         if clearCurrent { s = nil }
         isRefreshingSummary = true
-        modelProgress.begin(generation)
-        let progress = modelProgress.sink(generation)
+        loadProgress.begin(generation)
         Task {
             defer {
                 if reloadPending {
@@ -1089,31 +1015,22 @@ struct RootView: View {
                     load(force: true, clearCurrent: false)
                 }
             }
-            modelProgress.report(generation, "Waiting for ring data")
-            dlog("models", "waiting for work gate run=\(run.id)")
+            loadProgress.report(generation, "Waiting for ring data")
+            dlog("summary", "waiting for work gate run=\(run.id)")
             await WorkGate.shared.acquire()
             guard !run.isCancelled, WorkCoordinator.shared.available else {
                 await WorkGate.shared.release()
                 WorkCoordinator.shared.finishAnalysis(run)
-                if generation == loadGeneration { isRefreshingSummary = false; modelProgress.report(generation, "Analysis paused") }
+                if generation == loadGeneration { isRefreshingSummary = false; loadProgress.report(generation, "Analysis paused") }
                 return
             }
-            modelProgress.report(generation, "Reading ring data")
-            IdleTimerLock.acquire("models")
-            dlog("models", "start run=\(run.id)")
+            loadProgress.report(generation, "Reading ring data")
+            IdleTimerLock.acquire("summary")
+            dlog("summary", "start run=\(run.id)")
             let started = ProcessInfo.processInfo.systemUptime
             let full: Summary = await withCheckedContinuation { completion in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let summary = run.perform {
-                        let base = Core.base()
-                        #if TORCH
-                        return base.error == nil && !run.isCancelled
-                            ? Core.withModels(base, previous: previous, progress: progress) : base
-                        #else
-                        return base
-                        #endif
-                    }
-                    completion.resume(returning: summary)
+                    completion.resume(returning: Core.base())
                 }
             }
             if generation == loadGeneration {
@@ -1123,12 +1040,12 @@ struct RootView: View {
                         SummaryCache.save(full)
                         HealthExport.shared.push(full)
                     } else if s == nil { s = full }
-                    modelProgress.report(generation, full.error == nil ? nil : "Couldn’t refresh data.")
-                } else { modelProgress.report(generation, "Analysis paused") }
+                    loadProgress.report(generation, full.error == nil ? nil : "Couldn’t refresh data.")
+                } else { loadProgress.report(generation, "Analysis paused") }
                 isRefreshingSummary = false
             }
-            dlog("models", "end run=\(run.id) cancelled=\(run.isCancelled) duration=\(Int(ProcessInfo.processInfo.systemUptime - started))s")
-            IdleTimerLock.release("models")
+            dlog("summary", "end run=\(run.id) cancelled=\(run.isCancelled) duration=\(Int(ProcessInfo.processInfo.systemUptime - started))s")
+            IdleTimerLock.release("summary")
             WorkCoordinator.shared.finishAnalysis(run)
             await WorkGate.shared.release()
         }
@@ -1182,7 +1099,7 @@ struct RootView: View {
                                 if ring.busy || isRefreshingSummary {
                                     ProgressView().controlSize(.mini).scaleEffect(0.68).tint(Obs.ink)
                                     // one line next to the tag: short labels, no wrapping
-                                    Text((ring.busy ? "Syncing ring" : (modelProgress.label ?? "Analyzing saved data")).lowercased()).font(Obs.mono(9, .medium))
+                                    Text((ring.busy ? "Syncing ring" : (loadProgress.label ?? "Analyzing saved data")).lowercased()).font(Obs.mono(9, .medium))
                                         .tracking(0.6).foregroundStyle(Obs.ink2)
                                         .lineLimit(1).minimumScaleFactor(0.8).truncationMode(.tail)
                                 }
@@ -1238,29 +1155,16 @@ struct RootView: View {
                             SleepDebtCard(debt: debt) { push(.sleepDebt) }
                         }
 
-                        // Torch build: Oura's own illness model. Otherwise the shared
-                        // core's baseline comparison over the same four biomarkers.
-                        if let radar = s.symptomRadar, radar.available {
+                        // the shared core's baseline comparison over four biomarkers
+                        if let radar = s.symptoms, radar.available {
                             ObsRule()
                             IllnessCard(illness: radar)
                         }
 
-                        // Cardiovascular estimates belong together: vascular age/PWV
-                        // from raw PPG plus the demographic VO₂max estimate.
-                        if s.cardio?.vascular_age != nil || s.fitness?.vo2max != nil {
+                        if let vo = s.fitness?.vo2max {
                             ObsRule()
                             ObsTag("cardiovascular", icon: "heart.fill")
-                            VStack(spacing: 12) {
-                                if let cv = s.cardio, let va = cv.vascular_age {
-                                    ObsStat(label: "vascular age", value: String(format: "%.1f yr", va))
-                                    if let ca = cv.chronological_age { ObsStat(label: "vs your age", value: relAge(va - ca)) }
-                                    if let pwv = cv.pwv_ms { ObsStat(label: "pulse-wave velocity", value: String(format: "%.2f m/s", pwv)) }
-                                    if let seg = cv.segments { ObsStat(label: "segments analysed", value: "\(seg)") }
-                                }
-                                if let vo = s.fitness?.vo2max {
-                                    ObsStat(label: "vo₂max estimate", value: String(format: "%.1f ml/kg/min", vo))
-                                }
-                            }
+                            ObsStat(label: "vo₂max estimate", value: String(format: "%.1f ml/kg/min", vo))
                         }
 
                         // browse every day → per-day detail (sleep + activity)
@@ -1284,18 +1188,6 @@ struct RootView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 ForEach(warnings, id: \.self) { w in
                                     Text("• \(w)").font(Obs.mono(11)).foregroundStyle(Obs.bad)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                        }
-
-                        // on-device model failures (empty unless a torch model genuinely
-                        // failed — a missing bundle or an inference error, not just no data)
-                        if !s.modelErrors.isEmpty {
-                            ObsTag("on-device models", icon: "exclamationmark.triangle")
-                            VStack(alignment: .leading, spacing: 6) {
-                                ForEach(s.modelErrors, id: \.self) { e in
-                                    Text("• \(e)").font(Obs.mono(11)).foregroundStyle(Obs.bad)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
