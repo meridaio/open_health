@@ -194,7 +194,7 @@ struct ProfileSettingsView: View {
                 } header: {
                     Text("Your data")
                 } footer: {
-                    Text("Stored only on this iPhone and used by the cardiovascular and activity calculations.")
+                    Text("Stored only on this iPhone and used by the fitness and calorie calculations.")
                 }
 
                 Section {
@@ -240,7 +240,7 @@ struct ProfileSettingsView: View {
                 } header: {
                     Text("Apple Health")
                 } footer: {
-                    Text("Exports workouts (and removes ones the ring no longer detects), sleep stages, heart rate, HRV, resting HR, steps, active calories, and distance. Data stays on this iPhone.")
+                    Text("Exports sleep stages, heart rate, HRV, resting HR, steps, active calories, and distance. Data stays on this iPhone.")
                 }
             }
             .scrollContentBackground(.hidden)

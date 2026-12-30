@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the real OuraApp: shared Rust core via the UniFFI OuraCore.xcframework,
-# SwiftUI "Observatory" UI, real data from the bundled oura.db. Runs on the sim.
+# SwiftUI UI, real data from the bundled oura.db. Runs on the sim.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 REPO="$PWD"
@@ -21,16 +21,14 @@ echo "==> compile SwiftUI app + UniFFI bindings, link core"
 rm -rf "$BUILD"; mkdir -p "$APP"
 xcrun -sdk iphonesimulator clang -std=c11 -O1 -target "$TRIPLE" \
     -c "$APPDIR/CrashCatch.c" -o "$BUILD/CrashCatch.o"
+# every app source, the same set project.yml picks up
+SOURCES=()
+while IFS= read -r f; do SOURCES+=("$f"); done \
+    < <(find "$APPDIR" -name '*.swift' -not -path "$APPDIR/Tests/*" -not -path "$BUILD/*" | sort)
 xcrun -sdk iphonesimulator swiftc \
     -target "$TRIPLE" -parse-as-library \
     -I "$GEN/headers" \
-    "$GEN/oura_core.swift" "$APPDIR/Theme.swift" "$APPDIR/OuraApp.swift" \
-    "$APPDIR/Models.swift" "$APPDIR/Core.swift" "$APPDIR/Components.swift" "$APPDIR/Reports.swift" \
-    "$APPDIR/BLETransport.swift" "$APPDIR/RingSync.swift" "$APPDIR/ProfileSettings.swift" \
-    "$APPDIR/ModelProgress.swift" "$APPDIR/Diagnostics.swift" "$APPDIR/HealthExport.swift" "$APPDIR/DayExport.swift" "$APPDIR/WorkCoordinator.swift" \
-    "$APPDIR/HeartRate.swift" "$APPDIR/RawData.swift" "$APPDIR/ResearchExport.swift" \
-    "$APPDIR/WorkoutStore.swift" "$APPDIR/RunRecorder.swift" "$APPDIR/WorkoutsView.swift" \
-    "$APPDIR/BackupManager.swift" "$APPDIR/BackupSettingsView.swift" "$BUILD/CrashCatch.o" \
+    "$GEN/oura_core.swift" "${SOURCES[@]}" "$BUILD/CrashCatch.o" \
     -L "$XCF" -loura_core -lsqlite3 -lz \
     -o "$APP/OuraApp"
 # Xcode expands $(PRODUCT_BUNDLE_IDENTIFIER) at build time; the raw-swiftc path doesn't,

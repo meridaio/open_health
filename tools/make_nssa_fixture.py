@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Write the synthetic NSSA parity fixture shared by the Python and Swift tests
-(apps/ios/OuraApp/Tests/NssaParityFixture.json). Everything here is generated from
+"""Write the synthetic NSSA regression fixture that tools/test_nssa_inputs.py checks
+(tools/fixtures/nssa_parity.json). Everything here is generated from
 a fixed seed; no personal ring data is involved.
 
     python tools/make_nssa_fixture.py          # rewrite the fixture
@@ -15,11 +15,11 @@ from ibi_correction import correct_ibis
 from nssa_inputs import decode_acm_period, expand_ibi_event, expand_temp_event, inclusive_window
 
 REPO = Path(__file__).resolve().parent.parent
-FIXTURE = REPO / "apps" / "ios" / "OuraApp" / "Tests" / "NssaParityFixture.json"
+FIXTURE = REPO / "tools" / "fixtures" / "nssa_parity.json"
 
 
 def aggregate_5min(stages):
-    """Same rule as oura-summary aggregate_30s_to_5min / Sleep.aggregate5Min."""
+    """Same rule as oura-summary aggregate_30s_to_5min."""
     codes = [c for c in stages if c in (1, 2, 3, 4)]
     out = []
     for i in range(0, len(codes), 10):

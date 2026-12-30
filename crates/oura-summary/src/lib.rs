@@ -5,7 +5,8 @@
 //!
 //! The ML models (sleep hypnogram, cardiovascular age, activity sessions) are an
 //! injected [`ModelRunner`]: `oura-cli` shells out to the Python torch runners, the
-//! native client runs the `.ptl` models on-device (or supplies [`NoModelRunner`]).
+//! native client has no model runtime and supplies [`NoModelRunner`]. Our own sleep stager
+//! ([`open_staging`]) is plain Rust and runs here for both.
 //! Everything else here is pure Rust over the synced SQLite DB.
 //!
 //! A new field added to the JSON here surfaces in BOTH clients — but each must still
@@ -94,8 +95,8 @@ pub struct ModelOutputs {
     pub illness: Option<Value>,     // run_illness_model.py (Symptom Radar)
 }
 
-/// Runs the torch models. `oura-cli` shells out to Python; the native client runs
-/// `.ptl` on-device. [`NoModelRunner`] degrades to the signal-derived panels only.
+/// Runs the torch models. `oura-cli` shells out to Python; the native client uses
+/// [`NoModelRunner`], which leaves the signal-derived panels only.
 pub trait ModelRunner {
     fn run(&self, input: ModelInputs) -> ModelOutputs;
 }
@@ -1886,7 +1887,6 @@ pub fn is_oura_staging(source: Option<&str>) -> bool {
 /// sleep chart draws: drop codes outside 1..=4, cut into 10-epoch windows (the last
 /// one partial), skip windows under 5 epochs, AWAKE when it holds >= 4 awake epochs,
 /// otherwise the most frequent stage with ties going AWAKE > DEEP > REM > LIGHT.
-/// Mirrors `Sleep.aggregate5Min` in Reports.swift.
 pub fn aggregate_30s_to_5min(stages: &[i64]) -> Vec<i64> {
     let codes: Vec<i64> = stages
         .iter()
@@ -2074,7 +2074,7 @@ fn make_digest(hrv: &VitalStat, rhr: &VitalStat) -> String {
 }
 
 /// Assemble the full dashboard summary as a JSON value. The torch models are
-/// supplied by `runner` (Python subprocess on desktop, `.ptl` on-device).
+/// supplied by `runner` (Python subprocess on desktop, [`NoModelRunner`] on iOS).
 pub fn build_summary(
     db: &Path,
     tz: impl Into<OffsetHours>,
@@ -2200,7 +2200,7 @@ pub fn build_summary(
                 }
             }
         }
-        // Both SleepNet implementations already consume these two streams. `hr_bpm`
+        // The SleepNet runner already consumes these two streams. `hr_bpm`
         // is populated only when the firmware accepted a pulse estimate, so it is a
         // stronger continuation signal than raw/invalid IBI values.
         if matches!(n, "ibi_and_amplitude_event" | "green_ibi_quality_event") {
@@ -2429,7 +2429,7 @@ pub fn build_summary(
         }
     }
 
-    // the model seam — sleep / cva / activity (Python subprocess or on-device .ptl)
+    // the model seam — sleep / cva / activity (Python subprocess, desktop only)
     let sleep_ranges: Vec<[i64; 3]> = nights
         .iter()
         .map(|nt| [nt.start_ds, nt.end_ds, nt.captured_unix])
@@ -2654,7 +2654,7 @@ pub fn build_summary(
             "start_unix": start_unix.round() as i64,
             "end_unix": end_unix.round() as i64,
             "clock_source": clock.resolve(nt.end_ds, nt.captured_unix).source.label(),
-            "start_ds": nt.start_ds, // exact bedtime key for on-device model injection
+            "start_ds": nt.start_ds, // exact bedtime key
             "end_ds": nt.end_ds,
             // Android's interim schema likewise preserves bedtime_start/end_original
             // beside detector-adjusted bounds. Keep both for audits and future models.

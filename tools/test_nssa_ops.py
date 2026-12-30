@@ -1,4 +1,4 @@
-"""The C ops (apps/ios/OuraApp/NssaOps.c, shared with iOS) must equal the Python
+"""The C ops (tools/nssa_ops.c) must equal the Python
 reference bit for bit. Skips the native half when no C compiler is available."""
 import random
 import unittest
@@ -10,7 +10,7 @@ import nssa_ops
 from nssa_ops import py_biquad_cascade, py_create_windows, py_find_indices, py_find_peaks
 
 
-@unittest.skipIf(nssa_ops.native() is None, "no C compiler for NssaOps.c")
+@unittest.skipIf(nssa_ops.native() is None, "no C compiler for nssa_ops.c")
 class NativeMatchesReference(unittest.TestCase):
     def setUp(self):
         self.rng = random.Random(7)

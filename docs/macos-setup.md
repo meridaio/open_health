@@ -11,7 +11,7 @@ Apple Silicon Mac; it also works on Intel with the same steps.
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
 # Python 3.10+ for the model runners (optional, only if you want the
-# on-device models: see docs/model-runners.md)
+# models: see docs/model-runners.md)
 brew install python
 ```
 
@@ -154,7 +154,7 @@ serving after you move the DB, so restart it if you relocate files.
 ## 8. Models (optional)
 
 The heuristic staging in the dashboard works out of the box. Oura's own
-on-device models (the official hypnogram stager, cardiovascular age, and so
+models (the official hypnogram stager, cardiovascular age, and so
 on) can also run on your synced data once decrypted into the gitignored
 `notes/models/` directory: see [docs/model-runners.md](model-runners.md)
 for what each runner needs. The models are Oura's proprietary artifacts and

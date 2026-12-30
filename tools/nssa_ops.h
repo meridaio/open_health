@@ -2,8 +2,7 @@
 #define OURA_NSSA_OPS_H
 // Native reimplementation of the `oura_ops::*` TorchScript custom ops that Oura's
 // NSSA sleep stager (sleepstaging_2_6_0) calls, plus its tree-ensemble classifier.
-// One C source serves both clients: TorchBridge.mm registers these as torch ops on
-// iOS, and tools/nssa_ops.py loads the same file through ctypes on the desktop
+// tools/nssa_ops.py compiles this file on first use and loads it through ctypes
 // (with a pure-Python fallback that tools/test_nssa_ops.py keeps bit-identical).
 // Semantics are transcribed from Oura's libalgos.so (arm64); addresses are in
 // docs/algorithms/sleep-staging.md. Compile with -ffp-contract=off: the biquad

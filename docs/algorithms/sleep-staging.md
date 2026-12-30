@@ -7,7 +7,7 @@ The hypnogram in the official app (Android 7.18.0) comes from **NSSA**, Oura's
 `sleepstaging_2_6_0` TorchScript model (`NssaPyTorchModel`, `PyTorchModelType.SLEEPSTAGING`),
 run once per ring bedtime. `sleepnet_moonstone_1_2_0` (`SleepNetApneaPyTorchModel`) also
 returns stages, but the app only keeps its apnea and SpO₂ outputs (`SleepNetHandler.b` builds a
-`DbApnea`). Both clients used moonstone's stages until October 2026, and that was the root of
+`DbApnea`). We used moonstone's stages until October 2026, and that was the root of
 the mismatch.
 
 ## The official pipeline
@@ -26,8 +26,7 @@ the mismatch.
 | Display | `DbSleepExtKt.sleepPhases5Min` → `SleepPhaseConverter.aggregate30SecTo5Min` | The sleep chart draws **5-minute blocks**: windows of 10 epochs; a last window shorter than 5 is dropped; ≥4 awake epochs → AWAKE; otherwise the mode, with ties broken AWAKE > DEEP > REM > LIGHT. |
 
 The graph calls five native ops from `libalgos.so`. We reimplement them in
-`apps/ios/OuraApp/NssaOps.c`, which the iOS app compiles and the desktop runner loads through
-ctypes. `tools/nssa_ops.py` holds the pure-Python reference.
+`tools/nssa_ops.c`, which the desktop runner compiles on first use and loads through ctypes. `tools/nssa_ops.py` holds the pure-Python reference.
 
 - `oura_create_windows` @0x5602fc
 - `oura_find_indices` @0x561248: running "low" index; the first probe is x[j+1].
@@ -54,14 +53,14 @@ Correction init: at most 4 outputs per call, max gap 5000 ms, HR mode, max HR 15
 
 | # | Ours before | Official |
 | --- | --- | --- |
-| 1 | `sleepnet_moonstone_1_2_0` stages (tools/run_sleep_model.py, iOS SleepStaging.swift) | `sleepstaging_2_6_0` (NSSA). Its five custom ops are now implemented. |
+| 1 | `sleepnet_moonstone_1_2_0` stages (tools/run_sleep_model.py) | `sleepstaging_2_6_0` (NSSA). Its five custom ops are now implemented. |
 | 2 | Motion input = `motion_seconds` from 0x47 | 0x72 `sleep_acm_period`: one 30 s window, six statistics in the column order above. Our decoder also labelled all six `acm_mad` and rounded them to 4 decimals. |
 | 3 | IBI validity = 300–2000 ms plus a "tail noise" heuristic; 0x80 beats merged in; beats synthesized from 0x5D when IBI was missing | 0x60 only, corrected by ecore. On 2026-10-15 ecore flags 1,202 of 23,178 beats invalid and refills 660; the old rule accepted all of them. |
 | 4 | Beat k stamped event time + cumulative IBI (about one packet, ~5 s, too late), no clamping | Event time − IBIs that follow, clamped to be non-decreasing. |
 | 5 | Temperature = mean of each 0x75 event at the event time, or 0x46 as a fallback | Every 0x75 sample, 30 s apart. 0x46 is never used. |
 | 6 | Inputs taken from ±10 min around the window; window = the summary's extended or merged night | Exactly the ring bedtime(s) inside the night, each staged separately. |
 | 7 | Scalars `[35, 25, 0, 0, 0]` and TST = 300 (moonstone's demographics and ring type) | `[age, BMI, sex]` from the profile. |
-| 8 | `refine_deep_stages` invented N3 when the model had no deep sleep (Python, Rust `refine_deep_stages_with_hrv`, Swift `refineDeepStages`) | No such step. Now only the signal-based fallback uses it. |
+| 8 | `refine_deep_stages` invented N3 when the model had no deep sleep (Python, Rust `refine_deep_stages_with_hrv`) | No such step. Now only the signal-based fallback uses it. |
 | 9 | A second 5-epoch majority filter (`smooth_stages` / `Sleep.smooth`) on every hypnogram | Smoothing happens only inside the graph. Oura stagings (`nssa`, `ring`) are now used verbatim. |
 | 10 | Epochs assumed end-stamped and laid on a grid starting at `start_ds` | The grid is wall-clock aligned to floor30(bedtime start). Epochs land on the summary grid by midpoint; `stages_t0_unix` and `nssa_periods` keep the exact times. |
 | 11 | 30 s hypnogram only | Official chart = 5-min blocks (`stages_5min`, new "Stages · 5 min (Oura app)" lane). |
@@ -82,12 +81,12 @@ The fixtures are synthetic. Personal ring data stays local.
   - Biquad step: emulated, 60,000 fuzz cases bit-exact.
   - The other three ops: transcribed and cross-checked by reading the code.
   - C and Python twins are bit-identical (`tools/test_nssa_ops.py`).
-- **Lite interpreter**: `sleepstaging_2_6_0.ptl` loaded in the lite interpreter gives the same epochs as the full model. The model's own `aggregate_30sec_to_5min` equals the Kotlin rule.
-- **Swift twins**: `apps/ios/OuraApp/Tests/NssaParityFixture.json` (written by `tools/make_nssa_fixture.py`) pins the Swift input builder, the IBI correction and the 5-min aggregation to the Python outputs.
+- **5-minute aggregation**: the model's own `aggregate_30sec_to_5min` equals the Kotlin rule.
+- **Regression fixture**: `tools/fixtures/nssa_parity.json` (written by `tools/make_nssa_fixture.py`) pins the input builder, the IBI correction and the 5-min aggregation; `tools/test_nssa_inputs.py` checks it.
 
 ## Still unconfirmed without an official export
 
 - **Exact bedtime.** Accounts with stateless bedtime detection derive the period differently, and our ring-time → UTC conversion is `RingClock`, not the parser's `TimeMapping`. A shift of one second or more can move the floor30 grid by one epoch.
-- **Profile.** Age and BMI buckets of 5 and sex must equal the Oura account profile. Ours is `profile.json` or HealthKit.
+- **Profile.** Age and BMI buckets of 5 and sex must equal the Oura account profile. Ours is `profile.json`.
 - **`exp`.** The softmax was checked against the host libm, not bionic's `exp`. This can only flip an argmax on an exact tie.
 - **ecore slot rounding.** ecore's re-grid places phase i at round30(bedtimeStart_s + 30·i). When the start's sub-30 s offset is ≥ 15 s, the stored string might shift by one slot. This was not disassembled to the end.

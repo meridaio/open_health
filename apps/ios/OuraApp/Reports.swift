@@ -3,8 +3,8 @@ import SwiftUI
 // Full-page, research-grade sleep & activity reports — the iOS counterpart to the web
 // dashboard's `sleepReport`/`activityReport` (see docs/clients.md). The raw
 // per-night signal series arrive from build_summary (NightRow.series); the hypnogram is
-// the on-device SleepNet output (NightRow.stages, TORCH build). Sleep metrics + debt are
-// computed here in Swift, mirroring crates/oura-summary so both clients agree.
+// the ring's own staging when it sent one (NightRow.stages). Sleep metrics are computed
+// here in Swift, mirroring crates/oura-summary so both clients agree.
 
 // ── science: hypnogram-derived metrics (mirror of oura-summary sleep_metrics) ──
 struct SleepMetrics {
@@ -82,27 +82,6 @@ enum Sleep {
         return nearest.value
     }
 
-    /// Preserve SleepNet's absolute 30-second grid instead of stretching its output.
-    static func alignedStages(timestamps: [Int64], stages: [Int], startMs: Int64, endMs: Int64) -> [Int]? {
-        guard timestamps.count == stages.count, endMs > startMs,
-              endMs - startMs <= 48 * 3600 * 1000,
-              stages.allSatisfy({ (1...4).contains($0) }),
-              zip(timestamps, timestamps.dropFirst()).allSatisfy({ $0 < $1 }) else { return nil }
-        // SleepNet stamps each epoch with its END time: the first output is start+30 s
-        // and the last lands on (or just past) the bedtime end. Epoch k covers
-        // (t-30 s, t]; snap to the nearest 30 s grid cell so ±1 ms timestamp jitter
-        // (29999/30001 ms gaps) does not shift every subsequent epoch by a cell.
-        // Mirrors tools/sleep_inputs.py (open_oura #39).
-        let span = endMs - startMs
-        var aligned = Array(repeating: 0, count: max(1, Int((span + 29_999) / 30_000)))
-        for (timestamp, stage) in zip(timestamps, stages) {
-            guard timestamp > startMs, timestamp <= endMs + 45_000 else { continue }
-            let index = Int((timestamp - startMs + 15_000) / 30_000) - 1
-            if index >= 0 && index < aligned.count { aligned[index] = stage }
-        }
-        return aligned
-    }
-
     /// Mean of each stage's HR and HRV samples using actual sample timestamps (`series_t`).
     /// Mirrors `oura-summary::autonomic_by_stage`.
     static func autonomic(hrTimed: [[Double]], hrvTimed: [[Double]],
@@ -165,27 +144,6 @@ enum Sleep {
     /// Mirrors `oura-summary::is_oura_staging`.
     /// So are the ones from our own stager, which already sees the whole night at once.
     static func isOuraStaging(_ source: String?) -> Bool { source == "nssa" || source == "ring" || source == "open_sleep" }
-
-    /// Android SleepPhaseConverter.aggregate30SecTo5Min: drop codes outside 1...4, cut
-    /// into 10-epoch windows (last partial), skip windows < 5, AWAKE when >= 4 awake,
-    /// else the most frequent stage, ties AWAKE > DEEP > REM > LIGHT.
-    /// Mirrors `oura-summary::aggregate_30s_to_5min`.
-    static func aggregate5Min(_ stages: [Int]) -> [Int] {
-        let codes = stages.filter { (1...4).contains($0) }
-        var out: [Int] = []
-        var i = 0
-        while i < codes.count {
-            let w = codes[i..<min(i + 10, codes.count)]
-            i += 10
-            if w.count < 5 { continue }
-            var counts = [0, 0, 0, 0, 0]
-            for c in w { counts[c] += 1 }
-            if counts[4] >= 4 { out.append(4); continue }
-            let top = counts[1...4].max() ?? 0
-            out.append([4, 1, 3, 2].first { counts[$0] >= top } ?? 4)
-        }
-        return out
-    }
 
     /// Mode filter over a centered odd window — removes single-epoch flicker so cycle /
     /// awakening counts reflect real architecture, not 30 s noise.
@@ -267,421 +225,6 @@ enum Sleep {
             awakenings: awakenings, cycles: cycles, fragIndex: r1(fragIndex),
             deepFirstHalfPct: halfPct(1), remFirstHalfPct: halfPct(3))
     }
-
-    /// asleep seconds for a night from its (smoothed) stages.
-    static func asleepS(_ stages: [Int], inBedS: Double) -> Int {
-        let n = stages.count
-        guard n > 0, stages.allSatisfy({ (1...4).contains($0) }) else { return 0 }
-        let epochS = inBedS / Double(n)
-        return Int(Double(stages.filter { (1...3).contains($0) }.count) * epochS)
-    }
-
-    private static func percentile(_ values: [Double], _ q: Double) -> Double {
-        guard !values.isEmpty else { return 0 }
-        let sorted = values.sorted()
-        let pos = min(max(q, 0), 1) * Double(sorted.count - 1)
-        let lo = Int(pos.rounded(.down)), hi = Int(pos.rounded(.up))
-        return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - Double(lo))
-    }
-
-    private static func epochSignalGrid(night: NightRow, count n: Int) -> (hr: [Double?], hrv: [Double?], motion: [Double])? {
-        guard n >= 20 else { return nil }
-        let startS = Double(night.start_unix ?? 0)
-        let endS = Double(night.end_unix ?? Int64(night.durationS.rounded()))
-        let spanS = endS > startS ? (endS - startS) : max(night.durationS, Double(n * 30))
-        guard spanS > 0 else { return nil }
-        let stepS = spanS / Double(n)
-
-        func interpolate(_ pts: [[Double]], fallback: [Double]) -> [Double?] {
-            var pairs: [(Double, Double)] = pts.compactMap { p in
-                guard p.count >= 2, p[0].isFinite, p[1].isFinite, p[1] > 0 else { return nil }
-                return (p[0], p[1])
-            }
-            if pairs.isEmpty, fallback.count > 1 {
-                pairs = fallback.enumerated().compactMap { i, v in
-                    guard v.isFinite, v > 0 else { return nil }
-                    let t = startS + spanS * Double(i) / Double(fallback.count - 1)
-                    return (t, v)
-                }
-            }
-            guard !pairs.isEmpty else { return Array(repeating: nil, count: n) }
-            pairs.sort { $0.0 < $1.0 }
-            var out = Array(repeating: Double?.none, count: n)
-            var lo = 0
-            for idx in 0..<n {
-                let center = startS + (Double(idx) + 0.5) * stepS
-                if center <= pairs[0].0 {
-                    out[idx] = pairs[0].1
-                    continue
-                }
-                if center >= pairs[pairs.count - 1].0 {
-                    out[idx] = pairs[pairs.count - 1].1
-                    continue
-                }
-                while lo + 1 < pairs.count && pairs[lo + 1].0 <= center {
-                    lo += 1
-                }
-                let hi = min(lo + 1, pairs.count - 1)
-                let (t0, v0) = pairs[lo]
-                let (t1, v1) = pairs[hi]
-                if t1 <= t0 {
-                    out[idx] = v0
-                } else {
-                    let f = (center - t0) / (t1 - t0)
-                    out[idx] = v0 * (1.0 - f) + v1 * f
-                }
-            }
-            return out
-        }
-
-        let hr = interpolate(night.series_t?.hr ?? [], fallback: night.series?.hr ?? [])
-        let hrv = interpolate(night.series_t?.hrv ?? [], fallback: night.series?.hrv ?? [])
-        var motion = Array(repeating: 0.0, count: n)
-        if let timedMotion = night.series_t?.motion, !timedMotion.isEmpty {
-            for p in timedMotion where p.count >= 2 && p[0].isFinite && p[1].isFinite {
-                let f = (p[0] - startS) / spanS
-                guard f >= -1e-6 && f <= 1 + 1e-6 else { continue }
-                let idx = min(max(Int(f * Double(n)), 0), n - 1)
-                if p[1] > motion[idx] { motion[idx] = p[1] }
-            }
-        } else if let mVals = night.series?.motion, !mVals.isEmpty {
-            let mTimes = night.series?.motion_time
-            for (i, v) in mVals.enumerated() where v.isFinite {
-                let f: Double
-                if let mTimes, i < mTimes.count { f = mTimes[i] }
-                else { f = Double(i) / Double(max(1, mVals.count - 1)) }
-                let idx = min(max(Int(f * Double(n)), 0), n - 1)
-                if v > motion[idx] { motion[idx] = v }
-            }
-        }
-        return (hr, hrv, motion)
-    }
-
-    /// Recover physiological N3 (Deep) bouts when Oura Gen 4 sparse IBI streams cause
-    /// SleepNet to collapse N3 into N2 (0% Deep across a full night). Mirrors
-    /// `oura-summary::refine_deep_stages_with_hrv`.
-    static func refineDeepStages(stages: [Int], night: NightRow) -> [Int] {
-        let n = stages.count
-        let rawHRCount = max(night.series_t?.hr.count ?? 0, night.series?.hr.count ?? 0)
-        guard n >= 40,
-              rawHRCount >= 6,
-              stages.allSatisfy({ (1...4).contains($0) }),
-              !stages.contains(1),
-              stages.filter({ $0 == 2 }).count >= 20,
-              let grid = epochSignalGrid(night: night, count: n) else {
-            return stages
-        }
-        let hrValid = grid.hr.compactMap { $0 }
-        guard hrValid.count >= 6 else { return stages }
-        let hrMed = percentile(hrValid, 0.50)
-        let hrEp: [Double] = grid.hr.map { $0 ?? hrMed }
-        if let minHR = hrEp.min(), let maxHR = hrEp.max(), maxHR - minHR < 2.0 {
-            return stages
-        }
-        let hrvValid = grid.hrv.compactMap { $0 }
-        let hrvMed = hrvValid.isEmpty ? 0.0 : percentile(hrvValid, 0.50)
-        let hrvEp: [Double] = grid.hrv.map { $0 ?? hrvMed }
-
-        let localHR: [Double] = (0..<n).map { i in
-            let lo = max(0, i - 90), hi = min(n, i + 91)
-            return hrEp[lo..<hi].reduce(0, +) / Double(max(1, hi - lo))
-        }
-
-        let sleepIndices = stages.enumerated().compactMap { (1...3).contains($0.element) ? $0.offset : nil }
-        guard sleepIndices.count >= 20 else { return stages }
-        let onset = sleepIndices.first ?? 0
-        let finalSleep = sleepIndices.last ?? max(0, n - 1)
-        let sleepSpan = Double(max(1, finalSleep - onset))
-
-        var runs: [(Int, Int)] = []
-        var idx = 0
-        while idx < n {
-            if stages[idx] == 2 && grid.motion[idx] <= 1.0 {
-                var j = idx
-                while j < n && stages[j] == 2 && grid.motion[j] <= 1.0 { j += 1 }
-                if j - idx >= 12 { runs.append((idx, j)) }
-                idx = j
-            } else {
-                idx += 1
-            }
-        }
-        guard !runs.isEmpty else { return stages }
-
-        var segmentedRuns: [(Int, Int)] = []
-        for (rStart, rEnd) in runs {
-            if rEnd - rStart <= 180 {
-                segmentedRuns.append((rStart, rEnd))
-            } else {
-                var cur = rStart
-                while cur + 12 <= rEnd {
-                    var segEnd = min(rEnd, cur + 90)
-                    if rEnd - segEnd < 24 { segEnd = rEnd }
-                    segmentedRuns.append((cur, segEnd))
-                    cur = segEnd
-                }
-            }
-        }
-
-        let firstCycleMaxLen = segmentedRuns.compactMap { s, e -> Int? in
-            let frac = (Double(s + e) / 2.0 - Double(onset)) / sleepSpan
-            return frac < 0.16 ? (e - s) : nil
-        }.max() ?? 0
-
-        var scoredRuns: [(score: Double, start: Int, end: Int, frac: Double, dip: Double)] = []
-        for (rStart, rEnd) in segmentedRuns {
-            let runLen = rEnd - rStart
-            let mid = Double(rStart + rEnd) / 2.0
-            let sleepFrac = max(0.0, (mid - Double(onset)) / sleepSpan)
-            if sleepFrac > 0.56 { continue }
-            if sleepFrac < 0.12 && firstCycleMaxLen >= 40 && Double(runLen) < Double(firstCycleMaxLen) * 0.65 {
-                continue
-            }
-            let meanHR = hrEp[rStart..<rEnd].reduce(0, +) / Double(runLen)
-            let meanLocHR = localHR[rStart..<rEnd].reduce(0, +) / Double(runLen)
-            let prevEnd = max(1, rStart)
-            let prevHR = hrEp[0..<prevEnd].reduce(0, +) / Double(prevEnd)
-            let meanHRV = hrvValid.isEmpty ? 0.0 : hrvEp[rStart..<rEnd].reduce(0, +) / Double(runLen)
-            let hrDip = meanLocHR - meanHR
-            let prevDip = prevHR - meanHR
-            if prevDip < -0.25 || (prevDip < 0.10 && hrDip < 0.35) {
-                continue
-            }
-            if !hrvValid.isEmpty && sleepFrac > 0.12 && meanHRV > max(38.0, hrvMed * 1.15) && hrDip < 2.0 {
-                continue
-            }
-            let homeo = exp(-2.2 * sleepFrac)
-            let durBonus = min(1.0, max(0.0, Double(runLen - 12) / 48.0))
-            let dipBonus = min(0.6, max(-0.5, hrDip / 3.0))
-            let score = homeo * 0.55 + durBonus * 0.35 + dipBonus * 0.25
-            scoredRuns.append((score, rStart, rEnd, sleepFrac, hrDip))
-        }
-
-        scoredRuns.sort { $0.score > $1.score }
-        let asleepEpochs = sleepIndices.count
-        let targetDeep = max(12, Int((Double(asleepEpochs) * 0.105).rounded()))
-        var out = stages
-        var selectedCenters: [Int] = []
-        var deepCount = 0
-
-        for item in scoredRuns {
-            if deepCount >= targetDeep { break }
-            let rStart = item.start, rEnd = item.end, sleepFrac = item.frac
-            let runLen = rEnd - rStart
-            let mid = (rStart + rEnd) / 2
-            if selectedCenters.contains(where: { abs(mid - $0) < 110 }) { continue }
-            let remaining = targetDeep - deepCount
-            if remaining < 8 { break }
-
-            let sIdx: Int
-            let eIdx: Int
-            if sleepFrac < 0.16 {
-                let lead = rStart <= onset + 12 ? 2 : min(10, max(2, (runLen - 12) / 5))
-                let tail = min(4, max(1, (runLen - 12 - lead) / 6))
-                let maxBout = min(56, max(0, runLen - lead - tail), remaining)
-                if maxBout < 8 { continue }
-                let searchEnd = max(rStart + lead, rEnd - tail - maxBout)
-                var bestS = rStart + lead
-                var bestHR = Double.infinity
-                for candS in (rStart + lead)...searchEnd {
-                    let mHR = hrEp[candS..<(candS + maxBout)].reduce(0, +) / Double(maxBout)
-                    if mHR < bestHR {
-                        bestHR = mHR
-                        bestS = candS
-                    }
-                }
-                sIdx = bestS
-                eIdx = bestS + maxBout
-            } else if sleepFrac < 0.36 {
-                let cap = item.dip >= 2.0 ? min(42, max(10, (runLen * 9) / 20)) : min(26, max(10, (runLen * 2) / 5))
-                let maxBout = min(cap, min(remaining, runLen))
-                let tail = min(4, max(1, (runLen - maxBout) / 4))
-                eIdx = rEnd - tail
-                sIdx = max(rStart + min(4, runLen), eIdx - maxBout)
-            } else {
-                let maxBout = min(min(22, max(8, (runLen * 2) / 5)), min(remaining, runLen))
-                sIdx = rStart + (runLen - maxBout) / 2
-                eIdx = sIdx + maxBout
-            }
-            if eIdx <= sIdx || eIdx - sIdx < 8 { continue }
-            for k in sIdx..<eIdx { out[k] = 1 }
-            deepCount += eIdx - sIdx
-            selectedCenters.append((sIdx + eIdx) / 2)
-        }
-        return out
-    }
-
-    /// Physiological 4-stage hypnogram estimator when Torch SleepNet cannot run on a night
-    /// (e.g. Gen 4 nights with sparse raw PPG beats or model failure) yet valid overnight
-    /// HR/HRV/temp/motion series are present. Mirrors `oura-summary::stage_night_from_signals`.
-    static func estimateStages(night: NightRow) -> [Int]? {
-        let spanS: Double
-        if let s = night.start_unix, let e = night.end_unix, e > s {
-            spanS = Double(e - s)
-        } else {
-            spanS = night.durationS
-        }
-        let n = Int((spanS / 30.0).rounded())
-        let rawHRCount = max(night.series_t?.hr.count ?? 0, night.series?.hr.count ?? 0)
-        guard (120...1920).contains(n),
-              rawHRCount >= 12,
-              let grid = epochSignalGrid(night: night, count: n) else { return nil }
-        let hrValid = grid.hr.compactMap { $0 }
-        let hrvValid = grid.hrv.compactMap { $0 }
-        guard hrValid.count >= 12 else { return nil }
-
-        let hrMed = percentile(hrValid, 0.50)
-        let hrEp: [Double] = grid.hr.map { $0 ?? hrMed }
-        let hrvRawMed = hrvValid.isEmpty ? 0.0 : percentile(hrvValid, 0.50)
-        let hrvRaw: [Double] = grid.hrv.map { $0 ?? hrvRawMed }
-        let hrvEp: [Double] = (0..<n).map { i in
-            let lo = max(0, i - 12), hi = min(n, i + 13)
-            return hrvRaw[lo..<hi].reduce(0, +) / Double(max(1, hi - lo))
-        }
-        let hrvMed = hrvValid.isEmpty ? 0.0 : percentile(hrvEp, 0.50)
-        let hrvP62 = hrvValid.isEmpty ? 0.0 : percentile(hrvEp, 0.62)
-        let hrvP80 = hrvValid.isEmpty ? 0.0 : percentile(hrvEp, 0.80)
-
-        var stages = Array(repeating: 2, count: n)
-        var onset = 0
-        let maxOnset = min(n / 4, 120)
-        for i in 0..<maxOnset {
-            let endChk = min(n, i + 10)
-            if (i..<endChk).allSatisfy({ grid.motion[$0] <= 4.0 }) {
-                onset = i
-                break
-            }
-        }
-        for i in 0..<onset { stages[i] = 4 }
-
-        var wakeEnd = n
-        let minWakeEnd = max(onset, n - 90)
-        var foundQuietEnd = false
-        for i in stride(from: n - 1, through: minWakeEnd, by: -1) {
-            let loChk = max(onset, i - 20)
-            if (loChk...i).allSatisfy({ grid.motion[$0] <= 2.0 }) {
-                wakeEnd = i + 1
-                foundQuietEnd = true
-                break
-            }
-        }
-        if !foundQuietEnd {
-            while wakeEnd > minWakeEnd && grid.motion[wakeEnd - 1] >= 4.0 {
-                wakeEnd -= 1
-            }
-        }
-        for i in wakeEnd..<n { stages[i] = 4 }
-
-        for i in onset..<wakeEnd {
-            let loN = max(onset, i - 4), hiN = min(wakeEnd, i + 5)
-            let nearMo = grid.motion[loN..<hiN].reduce(0, +)
-            if grid.motion[i] >= 8.0 || (grid.motion[i] >= 5.0 && nearMo >= 10.0) {
-                let lo = max(onset, i - 1), hi = min(wakeEnd, i + 2)
-                for k in lo..<hi { stages[k] = 4 }
-            }
-        }
-
-        var refined = refineDeepStages(stages: stages, night: night)
-        let remStart = min(wakeEnd, onset + 90)
-        let remEnd = max(remStart, wakeEnd - 2)
-        let sleepSpan = Double(max(1, wakeEnd - onset))
-        for i in remStart..<remEnd {
-            if refined[i] != 2 || grid.motion[i] > 2.0 { continue }
-            let frac = Double(i - onset) / sleepSpan
-            let cyclePos = Double((i - onset) % 176) / 176.0
-            let inRemPhase = (0.56...0.90).contains(cyclePos)
-            let isRem: Bool
-            if !hrvValid.isEmpty && hrvP80 > hrvMed {
-                let hrvV = hrvEp[i]
-                isRem = (inRemPhase && hrvV >= hrvP62)
-                    || (frac >= 0.30 && hrvV >= hrvP80)
-                    || (frac >= 0.80 && inRemPhase && hrvV >= hrvMed * 0.90)
-            } else {
-                isRem = inRemPhase && (frac >= 0.35 || hrEp[i] >= hrMed - 0.5)
-            }
-            if isRem { refined[i] = 3 }
-        }
-        return smooth(refined, 5)
-    }
-}
-
-extension Summary {
-    /// iOS stages sleep on-device after the shared JSON is built. Rebuild the same
-    /// Android-compatible 14-day result after staging, grouping main sleep + naps by
-    /// wake date. The web receives this exact shape directly from `oura-summary`.
-    func stagedSleepDebt() -> SleepDebtSummary? {
-        let defaultNeedS = 8.0 * 3600.0
-        var byDay: [String: Double] = [:]
-        var incompleteDays = Set<String>()
-        for n in nights {
-            guard let day = wakeYmd(n) else { continue }
-            guard n.stagingComplete else { incompleteDays.insert(day); continue }
-            let actual = Double(Sleep.asleepS(n.analysisStages,
-                                              inBedS: n.durationS))
-            if actual > 0 { byDay[day, default: 0] += actual }
-        }
-        byDay = byDay.filter { !incompleteDays.contains($0.key) }
-        guard let anchor = byDay.keys.max() else { return nil }
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(identifier: "UTC")!
-        let fmt = DateFormatter()
-        fmt.calendar = cal; fmt.timeZone = cal.timeZone; fmt.dateFormat = "yyyy-MM-dd"
-        guard let anchorDate = fmt.date(from: anchor) else { return nil }
-
-        func date(_ offset: Int, from base: Date) -> String {
-            fmt.string(from: cal.date(byAdding: .day, value: offset, to: base)!)
-        }
-        // Personalized daily need — the mirror of oura-summary's `sleep_need_s`
-        // (typical sleep over the last 90 days, IQR-filtered, clamped to 7–9 h,
-        // causal so a night never sets its own need). Keep the two in sync.
-        func needS(on day: Date) -> Double {
-            var vals: [Double] = (1...90).compactMap { byDay[date(-$0, from: day)] }.filter { $0 > 0 }
-            guard vals.count >= 14 else { return defaultNeedS }
-            vals.sort()
-            func quantile(_ p: Double) -> Double {
-                let idx = p * Double(vals.count - 1)
-                let lo = Int(idx.rounded(.down)), hi = Int(idx.rounded(.up))
-                return vals[lo] + (vals[hi] - vals[lo]) * (idx - Double(lo))
-            }
-            let q1 = quantile(0.25), q3 = quantile(0.75), fence = 1.5 * (q3 - q1)
-            let kept = vals.filter { $0 >= q1 - fence && $0 <= q3 + fence }
-            let mean = kept.reduce(0, +) / Double(kept.count)
-            return (min(max(mean, 7 * 3600), 9 * 3600) / 900).rounded() * 900
-        }
-        func score(ending end: Date) -> (debt: Double, recent: Double, valid: Bool, count: Int) {
-            let actual = (0..<14).map { byDay[date(-$0, from: end)] ?? 0 }
-            let needs = (0..<14).map { needS(on: cal.date(byAdding: .day, value: -$0, to: end)!) }
-            let count = actual.filter { $0 > 0 }.count
-            guard actual[0] > 0 else { return (0, 0, false, count) }
-            let decay = 0.75 / 13.0
-            var debt = 0.0
-            for i in actual.indices where actual[i] > 0 {
-                debt += (1.0 - decay * Double(i)) * (needs[i] - actual[i])
-            }
-            debt = min(max(debt, 0), 36_000)
-            debt = (debt / 2700).rounded() * 2700
-            return (debt, needs[0] - actual[0], count >= 5, count)
-        }
-        let days: [SleepDebtDay] = (-13...0).map { offset in
-            let d = cal.date(byAdding: .day, value: offset, to: anchorDate)!
-            let key = fmt.string(from: d), total = byDay[key]
-            let need = needS(on: d)
-            let result = score(ending: d)
-            return SleepDebtDay(date: key, total_sleep_min: total.map { ($0 / 60).rounded() },
-                                sleep_need_min: (need / 60).rounded(),
-                                shortfall_min: total.map { ((need - $0) / 60).rounded() },
-                                cumulative_debt_min: result.valid ? (result.debt / 60).rounded() : nil,
-                                valid_days: result.count)
-        }
-        let current = score(ending: anchorDate)
-        let minutes = current.valid ? (current.debt / 60).rounded() : 0
-        let state = minutes >= 540 ? "high" : minutes >= 360 ? "moderate" : minutes >= 180 ? "low" : "none"
-        return SleepDebtSummary(debt_min: minutes,
-                                recent_shortfall_min: current.valid ? (current.recent / 60).rounded() : 0,
-                                valid: current.valid,
-                                need_h: (needS(on: anchorDate) / 36).rounded() / 100,
-                                valid_days: current.count,
-                                window_days: 14, state: state, days: days)
-    }
 }
 
 // ── research-grade primitives ────────────────────────────────────────────────
@@ -755,7 +298,7 @@ struct Polysomnograph: View {
 
     private var lanes: [Lane] {
         var out: [Lane] = []
-        // The official app's main chart: 5-minute blocks laid from the first NSSA epoch.
+        // The official app's main chart: 5-minute blocks laid from the first staged epoch.
         if let st5 = night.stages_5min, !st5.isEmpty, let s0 = night.start_unix, let e0 = night.end_unix, e0 > s0 {
             let t0 = night.stages_t0_unix ?? Double(s0)
             let span = Double(e0 - s0)
@@ -1203,7 +746,7 @@ struct IllnessCard: View {
     private var explanation: String {
         switch illness.status {
         case "NO_SIGNS":
-            // The decision comes from the model's overall score, not a count of flags:
+            // The decision comes from the overall score, not a count of flags:
             // a night can have biometrics out of range and still not add up to strain.
             let flagged = illness.biomarkers.filter(\.indicatesSymptoms).count
             return flagged == 0
@@ -1417,20 +960,15 @@ struct SleepDebtDetail: View {
 }
 
 // ── the full-page report (sleep ⇄ activity) ──────────────────────────────────
-struct DayAnalysisContext {
-    var summary: Summary?
-    var isBusy: Bool
-    var refresh: (DayAnalysisRequest) async -> String?
-}
-
-private struct DayAnalysisContextKey: EnvironmentKey {
-    static let defaultValue: DayAnalysisContext? = nil
+private struct ReloadSummaryKey: EnvironmentKey {
+    static let defaultValue: () -> Void = {}
 }
 
 extension EnvironmentValues {
-    var dayAnalysis: DayAnalysisContext? {
-        get { self[DayAnalysisContextKey.self] }
-        set { self[DayAnalysisContextKey.self] = newValue }
+    /// Recompute the summary after an edit that changes it (a corrected bedtime).
+    var reloadSummary: () -> Void {
+        get { self[ReloadSummaryKey.self] }
+        set { self[ReloadSummaryKey.self] = newValue }
     }
 }
 
@@ -1438,12 +976,9 @@ struct DayReportView: View {
     let s: Summary
     let day: String
     @State var tab: Tab
-    @Environment(\.dayAnalysis) private var analysis
-    @State private var refreshing: Tab?
-    @State private var refreshMessages: [String: String] = [:]
+    @State private var exportMessages: [Tab: String] = [:]
     @State private var exportFile: URL?
     @State private var exportNote: String?
-    @State private var autoRefreshedDays: Set<String> = []
     typealias Tab = DayAnalysisKind
 
     var body: some View {
@@ -1460,14 +995,14 @@ struct DayReportView: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 26) {
-                        if let analysis, let note = refreshNote(analysis) {
+                        if let note = exportMessages[tab] {
                             Text(note)
                                 .font(.footnote).foregroundStyle(Obs.muted)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .accessibilityAddTraits(.updatesFrequently)
                         }
-                        if tab == .sleep { SleepReport(s: analysis?.summary ?? s, day: day) }
-                        else { ActivityReport(s: analysis?.summary ?? s, day: day) }
+                        if tab == .sleep { SleepReport(s: s, day: day) }
+                        else { ActivityReport(s: s, day: day) }
                     }
                     .padding(20).padding(.bottom, 60)
                 }
@@ -1478,60 +1013,12 @@ struct DayReportView: View {
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if let analysis { refreshButton(analysis) }
                 exportMenu
             }
         }
         .sheet(isPresented: Binding(get: { exportFile != nil }, set: { if !$0 { exportFile = nil } })) {
             if let exportFile { DiagnosticsShare(url: exportFile) }
         }
-        .task(id: "\(day)-\(tab.rawValue)") {
-            guard tab == .sleep,
-                  !autoRefreshedDays.contains(day),
-                  let analysis,
-                  !analysis.isBusy,
-                  refreshing == nil,
-                  let n = (analysis.summary ?? s).night(forDay: day),
-                  !n.hasHypnogram,
-                  n.hasSignals else { return }
-            autoRefreshedDays.insert(day)
-            refreshing = .sleep
-            let error = await analysis.refresh(DayAnalysisRequest(day: day, kind: .sleep))
-            if let error { refreshMessages[Tab.sleep.rawValue] = error }
-            refreshing = nil
-        }
-    }
-
-    /// Rerun the selected analysis for this day. Lives in the navigation bar so the
-    /// report itself starts right under the title.
-    private func refreshButton(_ analysis: DayAnalysisContext) -> some View {
-        Button {
-            let selected = tab
-            refreshing = selected
-            refreshMessages[selected.rawValue] = nil
-            Task {
-                let error = await analysis.refresh(DayAnalysisRequest(day: day, kind: selected))
-                refreshMessages[selected.rawValue] = error ?? "Analysis updated."
-                refreshing = nil
-            }
-        } label: {
-            Group {
-                if refreshing == tab { ProgressView().controlSize(.small) }
-                else { Image(systemName: "arrow.clockwise").font(.system(size: 15, weight: .medium)) }
-            }
-            .foregroundStyle(Obs.ink2)
-        }
-        .disabled(refreshing != nil || analysis.isBusy)
-        .opacity(analysis.isBusy && refreshing == nil ? 0.4 : 1)
-        .accessibilityLabel(refreshing == tab ? "Refreshing \(tab.rawValue.lowercased()) analysis"
-                            : "Refresh \(tab.rawValue.lowercased()) analysis")
-    }
-
-    /// Only shown while a refresh runs or right after one, so the report keeps its space.
-    private func refreshNote(_ analysis: DayAnalysisContext) -> String? {
-        if let message = refreshMessages[tab.rawValue] { return message }
-        if refreshing == tab { return "Keep the app open while analysis runs." }
-        return nil
     }
 
     /// The day's data as JSON — copy for a quick paste, or share as a file. Built off
@@ -1550,7 +1037,7 @@ struct DayReportView: View {
     }
 
     private func export(share: Bool) {
-        let summary = analysis?.summary ?? s
+        let summary = s
         let selected = tab
         Task {
             let payload = DayExport(summary: summary, day: day, kind: selected)
@@ -1564,12 +1051,12 @@ struct DayReportView: View {
             }.value
             switch result {
             case .success(let url):
-                if payload.isEmpty { exportNote = "Nothing to export for this day."; refreshMessages[selected.rawValue] = exportNote }
+                if payload.isEmpty { exportNote = "Nothing to export for this day."; exportMessages[selected] = exportNote }
                 else if let url { exportFile = url }
                 else { exportNote = "Copied" }
             case .failure(let error):
                 dlog("export", "day \(day) \(selected.rawValue): \(error)")
-                refreshMessages[selected.rawValue] = "Couldn’t build the JSON export."
+                exportMessages[selected] = "Couldn’t build the JSON export."
             }
             if exportNote != nil {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -1582,11 +1069,10 @@ struct DayReportView: View {
 struct SleepReport: View {
     let s: Summary
     let day: String
-    @Environment(\.dayAnalysis) private var analysis
+    @Environment(\.reloadSummary) private var reloadSummary
     @State private var editingBedtime = false
     @State private var bedtimeDate = Date()
     @State private var wakeupDate = Date()
-    @State private var savingBedtime = false
 
     private static func dateFromHM(_ hm: String?) -> Date {
         let parts = (hm ?? "23:00").split(separator: ":").compactMap { Int($0) }
@@ -1665,7 +1151,7 @@ struct SleepReport: View {
                 Rule("Sleep summary")
                 if n.stagingComplete { interpretation(n, metrics) }
             } else {
-                // model-free build: signals only, no hypnogram
+                // the ring sent no staging for this night: signals only
                 if hasAnySeries(n) {
                     Rule("overnight signals")
                     Polysomnograph(night: n)
@@ -1686,13 +1172,11 @@ struct SleepReport: View {
                     Text("BEDTIME").font(Obs.mono(9)).tracking(1.1).foregroundStyle(Obs.ink2)
                     DatePicker("Bedtime", selection: $bedtimeDate, displayedComponents: .hourAndMinute)
                         .labelsHidden()
-                        .disabled(savingBedtime)
                 }
                 HStack(spacing: 6) {
                     Text("WAKE-UP").font(Obs.mono(9)).tracking(1.1).foregroundStyle(Obs.ink2)
                     DatePicker("Wake-up", selection: $wakeupDate, displayedComponents: .hourAndMinute)
                         .labelsHidden()
-                        .disabled(savingBedtime)
                 }
                 Spacer(minLength: 0)
             }
@@ -1700,32 +1184,23 @@ struct SleepReport: View {
                 Button {
                     let startHM = Self.hmFromDate(bedtimeDate)
                     let endHM = Self.hmFromDate(wakeupDate)
-                    savingBedtime = true
-                    Task {
-                        try? BedtimeOverrideStore.set(startHM: startHM, endHM: endHM, forNightKey: nightKey, night: n)
-                        _ = await analysis?.refresh(DayAnalysisRequest(day: day, kind: .sleep))
-                        savingBedtime = false
-                        editingBedtime = false
-                    }
+                    try? BedtimeOverrideStore.set(startHM: startHM, endHM: endHM, forNightKey: nightKey, night: n)
+                    editingBedtime = false
+                    reloadSummary()
                 } label: {
-                    Text(savingBedtime ? "saving…" : "apply")
+                    Text("apply")
                         .font(Obs.mono(11, .medium))
                         .foregroundStyle(Obs.paper)
                         .padding(.horizontal, 12).padding(.vertical, 5)
                         .background(Obs.ink, in: RoundedRectangle(cornerRadius: 4))
                 }
                 .buttonStyle(.plain)
-                .disabled(savingBedtime)
 
                 if n.isBedtimeManual || n.raw_start != nil {
                     Button {
-                        savingBedtime = true
-                        Task {
-                            try? BedtimeOverrideStore.clear(forNightKey: nightKey, night: n)
-                            _ = await analysis?.refresh(DayAnalysisRequest(day: day, kind: .sleep))
-                            savingBedtime = false
-                            editingBedtime = false
-                        }
+                        try? BedtimeOverrideStore.clear(forNightKey: nightKey, night: n)
+                        editingBedtime = false
+                        reloadSummary()
                     } label: {
                         Text("reset\(n.raw_start.map { " (\($0)–\(n.raw_end ?? ""))" } ?? "")")
                             .font(Obs.mono(11))
@@ -1734,7 +1209,6 @@ struct SleepReport: View {
                             .overlay(RoundedRectangle(cornerRadius: 4).stroke(Obs.trace.opacity(0.6), lineWidth: 0.8))
                     }
                     .buttonStyle(.plain)
-                    .disabled(savingBedtime)
                 }
 
                 Button {
@@ -1743,7 +1217,6 @@ struct SleepReport: View {
                     Text("cancel").font(Obs.mono(11)).foregroundStyle(Obs.muted)
                 }
                 .buttonStyle(.plain)
-                .disabled(savingBedtime)
             }
         }
         .padding(12)
@@ -1891,16 +1364,6 @@ struct ActivityReport: View {
             Readout(value: "\(Int(activeMin)) min", caption: "active")
             Readout(value: "\(Int(lightMin)) min", caption: "lightly active")
             Readout(value: String(format: "%.1f MET", peak), caption: "peak intensity")
-        }
-
-        let ws = s.workoutsOn(day)
-        Rule("sessions")
-        if ws.isEmpty {
-            Text("No sessions detected this day.").font(Obs.mono(12)).foregroundStyle(Obs.ink2)
-        } else {
-            VStack(spacing: 14) {
-                ForEach(ws) { w in SessionRow(label: w.label, durationMin: w.durationMin, startHM: w.startHM) }
-            }
         }
     }
 }

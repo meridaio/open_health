@@ -454,7 +454,7 @@ function renderSleepDebt(d) {
   button.addEventListener("click", () => openSleepDebt(sd)); box.append(button);
 }
 
-// Symptom Radar: Oura's on-device illness-detection model. Traffic-light state from the
+// Symptom Radar: Oura's illness-detection model. Traffic-light state from the
 // calibrated decision + the biomarkers (breath / lowest HR / HRV / temp) that deviate
 // from your personal baseline. See docs/algorithms/illness-detection.md.
 const ILLNESS_COPY = {
@@ -482,7 +482,7 @@ function renderIllness(d) {
   const box = $("illness");
   box.innerHTML = "";
   // Oura's model when the Python runner produced it, otherwise the shared core's
-  // model-free radar (same choice as the iOS app's `symptomRadar`).
+  // model-free radar (the only one the iOS app shows).
   const fromModel = !!d.illness?.available;
   const ill = fromModel ? d.illness : (d.symptoms || d.illness);
   if (!ill) { box.append(el("div", "error", "Symptom radar needs a few nights of sleep data.")); return; }
@@ -522,7 +522,7 @@ function renderIllness(d) {
     }
     box.append(list);
   }
-  const basis = fromModel ? `On-device illness model · ${daysWithData} of 30 days` : `Compared with your own baseline · ${daysWithData} nights`;
+  const basis = fromModel ? `Oura's illness model · ${daysWithData} of 30 days` : `Compared with your own baseline · ${daysWithData} nights`;
   box.append(el("div", "il-foot", `${basis} · ${esc(ill.date)}`));
 }
 

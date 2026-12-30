@@ -12,7 +12,7 @@ dna/files/*
 dna/scores/*
 !dna/scores/.gitkeep
 
-# Proprietary/decrypted ML models and mobile exports.
+# Proprietary/decrypted ML models.
 notes/models/
 *.pt
 *.ptl
@@ -23,8 +23,6 @@ notes/models/
 # iOS build artifacts generated locally by xcodegen / build scripts.
 apps/ios/OuraApp/OuraApp.xcodeproj/
 apps/ios/OuraCore.xcframework/
-apps/ios/libtorch-xcframeworks/
-apps/ios/.libtorch-frameworks-build/
 apps/ios/OuraApp/build/
 apps/ios/build/
 apps/ios/DerivedData/
@@ -40,7 +38,6 @@ open_sleep_cache.json
 
 # Python research/test bytecode
 __pycache__/
-apps/ios/OuraApp/project-model-validation.yml
 tools/oura_tokens.txt
 
 # sleep-staging training data and checkpoints (tools/sleep_training)
