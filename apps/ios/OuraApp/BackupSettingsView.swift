@@ -52,7 +52,7 @@ struct BackupSettingsView: View {
             .padding(.horizontal, 24)
             .padding(.vertical, 16)
         }
-        .background(Obs.paper)
+        .background(Obs.canvas)
         .navigationTitle("Home server backup")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -146,8 +146,8 @@ struct BackupSettingsView: View {
             HStack {
                 ObsTag("status", icon: "externaldrive.connected.to.line.below")
                 Spacer()
-                Text(backup.isOnWifi ? "wi-fi" : "offline / cellular")
-                    .font(Obs.mono(10, .medium))
+                Text(backup.isOnWifi ? "Wi-Fi" : "Offline or cellular")
+                    .font(Obs.mono(12, .medium))
                     .foregroundStyle(backup.isOnWifi ? Obs.good : Obs.muted)
             }
             if let last = backup.lastBackupAt {
@@ -157,18 +157,18 @@ struct BackupSettingsView: View {
             }
             if !backup.statusMessage.isEmpty {
                 Text(backup.statusMessage)
-                    .font(Obs.mono(11))
+                    .font(Obs.mono(13))
                     .foregroundStyle(Obs.good)
             }
             if let err = backup.lastError {
                 Text(err)
-                    .font(Obs.mono(11))
+                    .font(Obs.mono(13))
                     .foregroundStyle(Obs.alert)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let healthNote {
                 Text(healthNote)
-                    .font(Obs.mono(11))
+                    .font(Obs.mono(13))
                     .foregroundStyle(Obs.ink2)
             }
         }
@@ -177,7 +177,7 @@ struct BackupSettingsView: View {
 
     private var pairingSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ObsTag("freebsd server", icon: "server.rack")
+            ObsTag("FreeBSD server", icon: "server.rack")
 
             HStack(spacing: 8) {
                 TextField("Paste ourabackup://v1?… pairing URI", text: $pairingURI)
@@ -185,7 +185,7 @@ struct BackupSettingsView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .padding(10)
-                    .background(Obs.rule.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
+                    .background(Obs.rule, in: RoundedRectangle(cornerRadius: 10))
                 Button("Apply") {
                     if let parsed = BackupServerConfig.parse(pairingURI: pairingURI, autoBackupOnWifi: autoWifi) {
                         backup.updateConfig(parsed)
@@ -197,10 +197,9 @@ struct BackupSettingsView: View {
                         healthNote = "Invalid pairing URI. Run `oura-backup-server print-pairing` on FreeBSD."
                     }
                 }
-                .font(Obs.mono(12, .semibold))
-                .foregroundStyle(Obs.paper)
-                .padding(.horizontal, 12).padding(.vertical, 10)
-                .background(Obs.ink, in: RoundedRectangle(cornerRadius: 10))
+                .font(Obs.prose(14, .semibold))
+                .foregroundStyle(Obs.ink)
+                .glassButton()
                 .disabled(pairingURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
@@ -211,13 +210,13 @@ struct BackupSettingsView: View {
                         field("Bearer token", text: $token, placeholder: "64-char hex token")
                     } else {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("BEARER TOKEN").font(Obs.mono(9)).foregroundStyle(Obs.muted)
+                            Text("Bearer token").font(Obs.prose(12)).foregroundStyle(Obs.muted)
                             SecureField("64-char hex token", text: $token)
                                 .font(Obs.mono(12))
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .padding(10)
-                                .background(Obs.rule.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
+                                .background(Obs.rule, in: RoundedRectangle(cornerRadius: 10))
                         }
                     }
                     Button { showToken.toggle() } label: {
@@ -237,16 +236,13 @@ struct BackupSettingsView: View {
                 .padding(.top, 4)
 
                 HStack(spacing: 10) {
-                    Button("Save config") {
+                    Button {
                         saveFieldsToConfig()
                         healthNote = "Saved."
-                    }
-                    .font(Obs.mono(12, .semibold))
-                    .frame(maxWidth: .infinity, minHeight: 40)
-                    .foregroundStyle(Obs.paper)
-                    .background(Obs.ink, in: RoundedRectangle(cornerRadius: 10))
+                    } label: { ActionLabel(title: "Save", minHeight: 28) }
+                    .glassButton()
 
-                    Button("Test connection") {
+                    Button {
                         saveFieldsToConfig()
                         Task {
                             switch await backup.probeHealth() {
@@ -257,11 +253,8 @@ struct BackupSettingsView: View {
                                 healthNote = "Unreachable: \(err.localizedDescription)"
                             }
                         }
-                    }
-                    .font(Obs.mono(12, .medium))
-                    .frame(maxWidth: .infinity, minHeight: 40)
-                    .foregroundStyle(Obs.ink)
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Obs.rule))
+                    } label: { ActionLabel(title: "Test", minHeight: 28) }
+                    .glassButton()
                 }
                 .padding(.top, 4)
             }
@@ -277,20 +270,10 @@ struct BackupSettingsView: View {
                 }
             }
         } label: {
-            HStack(spacing: 10) {
-                if backup.busy {
-                    ProgressView().tint(Obs.paper)
-                } else {
-                    Image(systemName: "arrow.up.to.line")
-                }
-                Text(backup.busy ? "Working…" : "Back up now")
-            }
-            .font(Obs.mono(14, .semibold))
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .foregroundStyle(backup.config.isConfigured ? Obs.paper : Obs.muted)
-            .background(backup.config.isConfigured ? Obs.ink : Obs.rule, in: RoundedRectangle(cornerRadius: 14))
+            ActionLabel(title: backup.busy ? "Working…" : "Back up now",
+                        icon: backup.busy ? "hourglass" : "arrow.up.to.line", prominent: true)
         }
-        .buttonStyle(.plain)
+        .glassButton(prominent: true)
         .disabled(!backup.config.isConfigured || backup.busy)
     }
 
@@ -299,25 +282,19 @@ struct BackupSettingsView: View {
             ObsTag("encrypted ring key", icon: "key.fill")
             VStack(alignment: .leading, spacing: 10) {
                 Text("Back up your 16-byte Gen 4 pairing key encrypted with a passphrase so reinstalling on this iPhone reconnects immediately.")
-                    .font(Obs.mono(11))
+                    .font(Obs.mono(13))
                     .foregroundStyle(Obs.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
-                    Button("Back up key") { keySheetMode = .upload }
-                        .font(Obs.mono(12, .medium))
-                        .frame(maxWidth: .infinity, minHeight: 40)
-                        .foregroundStyle(Obs.ink)
-                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Obs.rule))
+                    Button { keySheetMode = .upload } label: { ActionLabel(title: "Back up key", minHeight: 28) }
+                        .glassButton()
                         .disabled(!backup.config.isConfigured)
-                    Button("Restore key") { keySheetMode = .restore }
-                        .font(Obs.mono(12, .medium))
-                        .frame(maxWidth: .infinity, minHeight: 40)
-                        .foregroundStyle(Obs.ink)
-                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Obs.rule))
+                    Button { keySheetMode = .restore } label: { ActionLabel(title: "Restore key", minHeight: 28) }
+                        .glassButton()
                         .disabled(!backup.config.isConfigured)
                 }
                 if let keyActionNote {
-                    Text(keyActionNote).font(Obs.mono(11)).foregroundStyle(Obs.ink2)
+                    Text(keyActionNote).font(Obs.mono(13)).foregroundStyle(Obs.ink2)
                 }
             }
             .obsCard()
@@ -330,14 +307,14 @@ struct BackupSettingsView: View {
                 ObsTag("ring snapshots (oura.db)", icon: "clock.arrow.circlepath")
                 Spacer()
                 Button("Refresh") { Task { await backup.refreshSnapshots() } }
-                    .font(Obs.mono(11))
+                    .font(Obs.mono(13))
                     .foregroundStyle(Obs.ink2)
                     .disabled(!backup.config.isConfigured || backup.busy)
             }
 
             if ring.busy {
                 Text("Ring sync is in progress — restore is paused until sync finishes.")
-                    .font(Obs.mono(11))
+                    .font(Obs.mono(13))
                     .foregroundStyle(Obs.bad)
             }
 
@@ -355,12 +332,12 @@ struct BackupSettingsView: View {
                                     .font(Obs.mono(12, .medium))
                                     .foregroundStyle(Obs.ink)
                                 Text("\(snap.event_count) events · \(ByteCountFormatter.string(fromByteCount: Int64(snap.compressed_bytes), countStyle: .file))")
-                                    .font(Obs.mono(10))
+                                    .font(Obs.mono(12))
                                     .foregroundStyle(Obs.muted)
                             }
                             Spacer()
                             Button("Restore") { pendingRestore = .ring(snap) }
-                                .font(Obs.mono(11, .semibold))
+                                .font(Obs.mono(13, .semibold))
                                 .foregroundStyle(Obs.ink)
                                 .padding(.horizontal, 10).padding(.vertical, 6)
                                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Obs.rule))
@@ -395,12 +372,12 @@ struct BackupSettingsView: View {
                                     .font(Obs.mono(12, .medium))
                                     .foregroundStyle(Obs.ink)
                                 Text("\(snap.workout_count) workouts · \(ByteCountFormatter.string(fromByteCount: Int64(snap.compressed_bytes), countStyle: .file))")
-                                    .font(Obs.mono(10))
+                                    .font(Obs.mono(12))
                                     .foregroundStyle(Obs.muted)
                             }
                             Spacer()
                             Button("Restore") { pendingRestore = .workouts(snap) }
-                                .font(Obs.mono(11, .semibold))
+                                .font(Obs.mono(13, .semibold))
                                 .foregroundStyle(Obs.ink)
                                 .padding(.horizontal, 10).padding(.vertical, 6)
                                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Obs.rule))
@@ -419,13 +396,13 @@ struct BackupSettingsView: View {
 
     private func field(_ label: String, text: Binding<String>, placeholder: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label.uppercased()).font(Obs.mono(9)).foregroundStyle(Obs.muted)
+            Text(label).font(Obs.prose(12)).foregroundStyle(Obs.muted)
             TextField(placeholder, text: text)
                 .font(Obs.mono(12))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .padding(10)
-                .background(Obs.rule.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
+                .background(Obs.rule, in: RoundedRectangle(cornerRadius: 10))
         }
     }
 

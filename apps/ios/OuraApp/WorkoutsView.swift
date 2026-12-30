@@ -1,86 +1,54 @@
 import SwiftUI
 import MapKit
 
-// Personal Run & Swim tracking UI, styled in Open Oura's Quiet Ink (Obs) palette.
+// Personal Run & Swim tracking UI, styled in the app's Obs palette.
 // Outdoor runs use live iPhone GPS and indoor runs just a timer, both with a post-sync
 // ring HR/MET overlay; swims are logged post-swim (since only the Gen 4 ring goes in
 // the water) and overlaid with ring vitals on sync.
 
 struct WorkoutsHomeSection: View {
     let workouts: [PersonalWorkout]
-    let onStartRun: () -> Void
     let onLogSwim: () -> Void
     let onOpenAll: () -> Void
     let onSelect: (PersonalWorkout) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                ObsTag("runs & swims", icon: "figure.run")
-                if !workouts.isEmpty {
-                    Text("\(workouts.count)").font(Obs.mono(11)).foregroundStyle(Obs.muted)
-                }
+                Text("Runs and swims").font(Obs.prose(17, .semibold)).foregroundStyle(Obs.ink)
                 Spacer()
-                if !workouts.isEmpty {
-                    Button(action: onOpenAll) {
-                        HStack(spacing: 4) {
-                            Text("all").font(Obs.mono(11)).foregroundStyle(Obs.ink2)
-                            Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Obs.trace)
-                        }
-                    }.buttonStyle(.plain)
-                }
-            }
-
-            HStack(spacing: 10) {
-                Button(action: onStartRun) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "figure.run")
-                        Text("Start run")
-                    }
-                    .font(Obs.mono(13, .medium))
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .foregroundStyle(Obs.paper)
-                    .background(Obs.ink, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-                .buttonStyle(.plain)
-
                 Button(action: onLogSwim) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "figure.pool.swim")
-                        Text("Log swim")
-                    }
-                    .font(Obs.mono(13, .medium))
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .foregroundStyle(Obs.ink)
-                    .background(Obs.paper, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(Obs.rule, lineWidth: 1)
-                    )
+                    Label("Log swim", systemImage: "figure.pool.swim")
+                        .font(Obs.prose(14, .medium)).foregroundStyle(Obs.ink)
                 }
-                .buttonStyle(.plain)
+                .glassButton()
             }
-
             if workouts.isEmpty {
-                Text("No workouts yet.")
-                    .font(Obs.mono(11))
-                    .foregroundStyle(Obs.muted)
+                Text("No workouts yet. The run button below starts one.")
+                    .font(Obs.prose(14)).foregroundStyle(Obs.muted)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 VStack(spacing: 0) {
-                    ForEach(Array(workouts.prefix(3).enumerated()), id: \.element.id) { idx, w in
-                        Button { onSelect(w) } label: {
-                            WorkoutListRow(workout: w)
-                        }
-                        .buttonStyle(.plain)
-                        if idx < min(workouts.count, 3) - 1 {
-                            Rectangle().fill(Obs.rule).frame(height: 0.6)
-                        }
+                    ForEach(workouts.prefix(3)) { workout in
+                        Button { onSelect(workout) } label: { WorkoutListRow(workout: workout) }
+                            .buttonStyle(.plain)
+                        Rectangle().fill(Obs.rule).frame(height: 1)
                     }
+                    Button(action: onOpenAll) {
+                        HStack {
+                            Text("All workouts").font(Obs.prose(15)).foregroundStyle(Obs.ink)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold)).foregroundStyle(Obs.trace)
+                        }
+                        .padding(.top, 12)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .obsCard(padding: 14)
             }
         }
+        .obsCard()
     }
 }
 
@@ -104,8 +72,8 @@ struct WorkoutListRow: View {
                             .foregroundStyle(Obs.ink2)
                     }
                 }
-                Text("\(workout.dayYMD) · \(workout.startHM)")
-                    .font(Obs.mono(10))
+                Text("\(DayText.short(workout.dayYMD)) · \(workout.startHM)")
+                    .font(Obs.mono(12))
                     .foregroundStyle(Obs.muted)
             }
             Spacer()
@@ -116,7 +84,7 @@ struct WorkoutListRow: View {
                     .monospacedDigit()
                 if let pace = workout.formattedPace(units: units) {
                     Text(pace)
-                        .font(Obs.mono(10))
+                        .font(Obs.mono(12))
                         .foregroundStyle(Obs.muted)
                         .monospacedDigit()
                 }
@@ -176,7 +144,7 @@ struct WorkoutsListView: View {
                             NavigationLink(value: AppRoute.workoutDetail(w)) {
                                 WorkoutListRow(workout: w)
                             }
-                            .listRowBackground(Obs.paper)
+                            .listRowBackground(Obs.panel)
                         }
                         .onDelete { offsets in
                             for i in offsets {
@@ -286,49 +254,32 @@ struct RunRecorderView: View {
                             }
                         }
                         .frame(height: 230)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            RoundedRectangle(cornerRadius: 26, style: .continuous)
                                 .strokeBorder(Obs.rule, lineWidth: 1)
                         )
                     }
 
                     if let err = (isIndoor ? nil : recorder.locationError) ?? saveError {
                         Text(err)
-                            .font(Obs.mono(11))
+                            .font(Obs.mono(13))
                             .foregroundStyle(Obs.alert)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
-                    // Big stopwatch
-                    Text(formatClock(recorder.elapsedSeconds))
-                        .font(Obs.mono(46, .medium))
-                        .foregroundStyle(Obs.ink)
-                        .monospacedDigit()
-                        .padding(.top, 4)
-
-                    if !isIndoor {
-                        // Primary telemetry grid
-                        HStack(spacing: 16) {
-                            metricBox(
-                                label: "DISTANCE (\(units.distanceUnit.uppercased()))",
-                                value: String(format: "%.2f", units.distance(recorder.distanceMeters))
-                            )
-                            metricBox(
-                                label: "AVG PACE (/\(units.distanceUnit.uppercased()))",
-                                value: formatPace(recorder.avgPaceSecPerKm)
-                            )
+                    if isIndoor {
+                        bigReading(formatClock(recorder.elapsedSeconds), unit: "elapsed")
+                    } else {
+                        bigReading(String(format: "%.2f", units.distance(recorder.distanceMeters)),
+                                   unit: units.distanceUnit)
+                        HStack(alignment: .top, spacing: 8) {
+                            Readout(value: formatClock(recorder.elapsedSeconds), caption: "time")
+                            Readout(value: formatPace(recorder.avgPaceSecPerKm), caption: "pace /\(units.distanceUnit)")
+                            Readout(value: formatPace(recorder.currentPaceSecPerKm), caption: "now")
+                            Readout(value: units.formatElevation(recorder.elevationGainMeters), caption: "climb")
                         }
-                        HStack(spacing: 16) {
-                            metricBox(
-                                label: "CURRENT PACE",
-                                value: formatPace(recorder.currentPaceSecPerKm)
-                            )
-                            metricBox(
-                                label: "ELEV GAIN",
-                                value: units.formatElevation(recorder.elevationGainMeters)
-                            )
-                        }
+                        .obsCard()
                     }
 
                     if !recorder.splits.isEmpty {
@@ -336,12 +287,12 @@ struct RunRecorderView: View {
                             HStack(spacing: 8) {
                                 ForEach(recorder.splits) { split in
                                     VStack(spacing: 2) {
-                                        Text("\(units.distanceUnit.uppercased()) \(split.index)").font(Obs.mono(9)).foregroundStyle(Obs.muted)
+                                        Text("\(units.distanceUnit) \(split.index)").font(Obs.mono(12)).foregroundStyle(Obs.muted)
                                         Text(formatSplit(split.durationSeconds))
-                                            .font(Obs.mono(12, .medium)).foregroundStyle(Obs.ink)
+                                            .font(Obs.mono(15, .semibold)).foregroundStyle(Obs.ink)
                                     }
-                                    .padding(.horizontal, 10).padding(.vertical, 6)
-                                    .background(Obs.rule.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
+                                    .padding(.horizontal, 14).padding(.vertical, 8)
+                                    .background(Obs.panel, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                                 }
                             }
                         }
@@ -355,61 +306,29 @@ struct RunRecorderView: View {
                         Button {
                             recorder.start(splitMeters: units.metersPerDistanceUnit, indoor: indoor)
                         } label: {
-                            Label("Start run", systemImage: "play.fill")
-                                .font(Obs.mono(16, .semibold))
-                                .frame(maxWidth: .infinity, minHeight: 54)
-                                .foregroundStyle(Obs.paper)
-                                .background(Obs.ink, in: RoundedRectangle(cornerRadius: 14))
+                            ActionLabel(title: "Start run", icon: "play.fill", prominent: true)
                         }
-                        .buttonStyle(.plain)
+                        .glassButton(prominent: true)
 
                     case .running:
                         HStack(spacing: 12) {
-                            Button { recorder.pause() } label: {
-                                Label("Pause", systemImage: "pause.fill")
-                                    .font(Obs.mono(15, .medium))
-                                    .frame(maxWidth: .infinity, minHeight: 52)
-                                    .foregroundStyle(Obs.ink)
-                                    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Obs.rule))
-                            }
-                            .buttonStyle(.plain)
-
-                            Button { requestFinish() } label: {
-                                Label("Finish", systemImage: "stop.fill")
-                                    .font(Obs.mono(15, .semibold))
-                                    .frame(maxWidth: .infinity, minHeight: 52)
-                                    .foregroundStyle(Obs.paper)
-                                    .background(Obs.good, in: RoundedRectangle(cornerRadius: 14))
-                            }
-                            .buttonStyle(.plain)
+                            Button { recorder.pause() } label: { ActionLabel(title: "Pause", icon: "pause.fill") }
+                                .glassButton()
+                            finishButton
                         }
 
                     case .paused:
                         HStack(spacing: 12) {
-                            Button { recorder.resume() } label: {
-                                Label("Resume", systemImage: "play.fill")
-                                    .font(Obs.mono(15, .semibold))
-                                    .frame(maxWidth: .infinity, minHeight: 52)
-                                    .foregroundStyle(Obs.paper)
-                                    .background(Obs.ink, in: RoundedRectangle(cornerRadius: 14))
-                            }
-                            .buttonStyle(.plain)
-
-                            Button { requestFinish() } label: {
-                                Label("Finish", systemImage: "checkmark")
-                                    .font(Obs.mono(15, .semibold))
-                                    .frame(maxWidth: .infinity, minHeight: 52)
-                                    .foregroundStyle(Obs.paper)
-                                    .background(Obs.good, in: RoundedRectangle(cornerRadius: 14))
-                            }
-                            .buttonStyle(.plain)
+                            Button { recorder.resume() } label: { ActionLabel(title: "Resume", icon: "play.fill") }
+                                .glassButton()
+                            finishButton
                         }
                     }
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)
             }
-            .navigationTitle("New Run")
+            .navigationTitle("Run")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -480,13 +399,20 @@ struct RunRecorderView: View {
         .obsCard()
     }
 
-    private func metricBox(label: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(Obs.mono(9, .medium)).tracking(1.1).foregroundStyle(Obs.muted)
-            Text(value).font(Obs.mono(22, .medium)).foregroundStyle(Obs.ink).monospacedDigit()
+    private var finishButton: some View {
+        Button { requestFinish() } label: { ActionLabel(title: "Finish", icon: "stop.fill", prominent: true) }
+            .glassButton(prominent: true)
+    }
+
+    private func bigReading(_ value: String, unit: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(value).font(Obs.mono(76, .semibold)).foregroundStyle(Obs.ink)
+                .lineLimit(1).minimumScaleFactor(0.6)
+            Text(unit).font(Obs.prose(20)).foregroundStyle(Obs.muted)
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .obsCard(padding: 14)
+        .padding(.horizontal, 8)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -657,8 +583,8 @@ struct WorkoutDetailView: View {
                         .font(Obs.serif(26))
                         .foregroundStyle(Obs.ink)
                     Spacer()
-                    Text("\(workout.dayYMD) · \(workout.startHM)")
-                        .font(Obs.mono(11))
+                    Text("\(DayText.short(workout.dayYMD)) · \(workout.startHM)")
+                        .font(Obs.mono(13))
                         .foregroundStyle(Obs.muted)
                 }
 
@@ -670,9 +596,9 @@ struct WorkoutDetailView: View {
                         .stroke(Obs.good, lineWidth: 4)
                     }
                     .frame(height: 220)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: 26, style: .continuous)
                             .strokeBorder(Obs.rule, lineWidth: 1)
                     )
                 }
@@ -711,11 +637,11 @@ struct WorkoutDetailView: View {
                 // Oura Ring vitals overlay
                 ObsRule()
                 HStack {
-                    ObsTag("oura ring overlay", icon: "waveform.path.ecg")
+                    ObsTag("from your ring", icon: "waveform.path.ecg")
                     Spacer()
                     Button { loadRingMetrics() } label: {
-                        Text(loadingRing ? "reading…" : "refresh")
-                            .font(Obs.mono(11))
+                        Text(loadingRing ? "Reading…" : "Refresh")
+                            .font(Obs.mono(13))
                             .foregroundStyle(Obs.ink2)
                     }
                     .buttonStyle(.plain)
@@ -732,7 +658,7 @@ struct WorkoutDetailView: View {
                             ObsStat(label: "avg heart rate", value: "\(Int(avg.rounded())) bpm")
                         }
                         if let lo = m.hr_min, let hi = m.hr_max {
-                            ObsStat(label: "hr range", value: "\(Int(lo.rounded())) – \(Int(hi.rounded())) bpm")
+                            ObsStat(label: "heart rate range", value: "\(Int(lo.rounded())) – \(Int(hi.rounded())) bpm")
                         }
                         if let met = m.met_avg {
                             ObsStat(label: "avg intensity", value: String(format: "%.1f MET", met))
@@ -753,8 +679,8 @@ struct WorkoutDetailView: View {
                         Text("No ring samples in this time window yet.")
                             .font(Obs.mono(12, .medium))
                             .foregroundStyle(Obs.ink)
-                        Text("Sync your Gen 4 ring from the ring panel, then tap refresh to overlay HR, METs, and skin temperature for this session.")
-                            .font(Obs.mono(11))
+                        Text("Sync your Gen 4 ring on the Ring tab, then tap Refresh to overlay HR, METs, and skin temperature for this session.")
+                            .font(Obs.mono(13))
                             .foregroundStyle(Obs.muted)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -765,19 +691,15 @@ struct WorkoutDetailView: View {
                     Button {
                         exportGPX()
                     } label: {
-                        Label("Export GPX track", systemImage: "square.and.arrow.up")
-                            .font(Obs.mono(13, .medium))
-                            .frame(maxWidth: .infinity, minHeight: 46)
-                            .foregroundStyle(Obs.ink)
-                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Obs.rule))
+                        ActionLabel(title: "Export GPX track", icon: "square.and.arrow.up", minHeight: 32)
                     }
-                    .buttonStyle(.plain)
+                    .glassButton()
                 }
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 16)
         }
-        .background(Obs.paper)
+        .background(Obs.canvas)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .onAppear {

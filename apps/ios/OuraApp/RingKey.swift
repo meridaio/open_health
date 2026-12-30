@@ -40,7 +40,7 @@ struct RingKeyField: View {
             .padding(.leading, 14)
             .padding(.trailing, 4)
             .padding(.vertical, 4)
-            .background(Obs.rule.opacity(0.25), in: RoundedRectangle(cornerRadius: 14))
+            .background(Obs.rule, in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(focused ? Obs.muted : Obs.rule))
             if !key.isEmpty && !Self.isValid(key) {
                 Text("Use all 32 characters: numbers 0–9 and letters A–F.")
@@ -109,7 +109,7 @@ struct SyncStatusCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
-            .background(Obs.rule.opacity(0.3), in: RoundedRectangle(cornerRadius: 16))
+            .background(Obs.panel, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         }
     }
 }
@@ -121,16 +121,9 @@ struct SyncNowButton: View {
     let action: () -> Void
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
-                Text(title)
-                Image(systemName: "arrow.right")
-            }
-            .font(.body.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: 54)
-            .foregroundStyle(enabled ? Obs.paper : Obs.muted)
-            .background(enabled ? Obs.ink : Obs.rule, in: RoundedRectangle(cornerRadius: 14))
+            ActionLabel(title: title, icon: "arrow.triangle.2.circlepath", prominent: true)
         }
-        .buttonStyle(.plain)
+        .glassButton(prominent: true)
         .disabled(!enabled)
     }
 }
@@ -169,7 +162,7 @@ struct RingKeyView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
-        .background(Obs.paper)
+        .background(Obs.canvas)
         .navigationTitle("Ring key")
         .navigationBarTitleDisplayMode(.inline)
     }

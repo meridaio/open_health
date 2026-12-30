@@ -14,7 +14,7 @@ w.fetch = async url => {
   requests.push(url);
   return { ok: true, json: async () => ({ minutes: 15, bins: [], latest: null }) };
 };
-w.eval(fs.readFileSync('dashboard/web/app.js', 'utf8').replace(/load\(\);\s*$/, '') + '\nwindow.openDayPage = openDayPage; window.toggleLive = toggleLive; window.dayNowFraction = dayNowFraction; window.ridgeSvg = ridgeSvg; window.dayAxis = dayAxis; window.movementSvg = movementSvg;');
+w.eval(fs.readFileSync('dashboard/web/app.js', 'utf8').replace(/load\(\);\s*$/, '') + '\nwindow.openDayPage = openDayPage; window.toggleLive = toggleLive; window.dayNowFraction = dayNowFraction; window.ridgeSvg = ridgeSvg; window.dayAxis = dayAxis; window.movementSvg = movementSvg; window.renderReadiness = renderReadiness;');
 const start = Date.UTC(2026, 8, 25, 22) / 1000;
 const night = { ymd: '2026-09-25', wake_ymd: '2026-09-26', start_unix: start,
   end_unix: start + 8 * 3600, start: '22:00', end: '06:00', in_bed_h: 8,
@@ -57,7 +57,7 @@ assert(!motion.querySelector('path'));
 // A staged night draws one stage chart, in 5-minute blocks laid from its first epoch.
 const nssa = { ...data, nights: [{ ...night, stages_full: new Array(40).fill(2), staging_complete: true,
   staging_source: 'open_sleep', stages_5min: [4, 2, 1, 3], stages_t0_unix: start - 20, staging_confidence_pct: 71,
-  sleep_score: { score: 82, basis: 'published norms', components: [{ key: 'duration', score: 90, weight: 0.3, detail: { source: 'Hirshkowitz 2015' } }] } }] };
+  sleep_score: { score: 82, grade: 'B', basis: 'published norms', components: [{ key: 'duration', score: 90, grade: 'A', weight: 0.3, detail: { source: 'Hirshkowitz 2015' } }] } }] };
 w.openDayPage(nssa, '2026-09-26');
 const lanes = [...w.document.querySelectorAll('.tl-row')].map(row => row.textContent);
 assert.equal(lanes.filter(t => t.includes('Sleep stages')).length, 1, 'one stage lane expected');
@@ -65,6 +65,21 @@ const sleepHtml = w.document.querySelector('#sec-sleep').innerHTML;
 assert(sleepHtml.includes('71% average confidence for this night'), 'confidence missing from the interpretation');
 assert(!sleepHtml.includes('published norms') && !sleepHtml.includes('Hirshkowitz'), 'score sources should not show');
 assert(!sleepHtml.includes('own model'));
+assert(sleepHtml.includes('g-B') && sleepHtml.includes('g-A'), 'sleep score letters missing');
+// Readiness shows the newest morning, and an earlier one when picked; unknown stats say what they need.
+const stat = (key, score, grade) => ({ key, score, grade, note: score == null ? null : `${key} note` });
+const readiness = [
+  { date: '2026-09-25', score: 78, grade: 'B', stats: [stat('sleep', 78, 'B'), stat('fitness', null, null)] },
+  { date: '2026-09-26', score: 96, grade: 'S', stats: [stat('sleep', 96, 'S'), stat('fitness', 88, 'A')] },
+];
+w.renderReadiness({ ...data, readiness });
+const panel = w.document.querySelector('#readiness-panel');
+assert(!panel.hidden && panel.querySelector('.rd-hero').textContent.includes('S96'));
+panel.querySelector('.rd-day').click();
+assert(panel.querySelector('.rd-hero').textContent.includes('B78'));
+assert(panel.textContent.includes('Needs a week of nights and days'));
+w.renderReadiness(data);
+assert(panel.hidden, 'no grades yet: no panel');
 const absent = { ...data, nights: [{ ...night, start_ds: 10000, end_ds: 298000, stages_full: [] }] };
 w.openDayPage(absent, '2026-09-26');
 assert(w.document.querySelector('#sec-sleep').textContent.includes('stages are unavailable'));

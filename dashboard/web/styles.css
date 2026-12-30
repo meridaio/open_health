@@ -23,6 +23,9 @@
   --rem: #4fa6b0;
   --wake: #d2b06e;
 
+  /* letter grades, the same colors as the iOS app */
+  --g-s: #8a6200; --g-a: #1e7048; --g-b: #2a5fa8; --g-c: #5d6874;
+
   --radius: 10px;
   --radius-sm: 6px;
   --maxw: 1240px;
@@ -85,6 +88,7 @@
     --light: #8c97b3;
     --rem: #6fa1a8;
     --wake: #c1b08f;
+    --g-s: #e8c06a; --g-a: #86cda6; --g-b: #93bdf0; --g-c: #a9b5c0;
     --sheen: none;
     --sheen-strong: none;
     --rim: 0 0 0 1px var(--line);
@@ -110,6 +114,7 @@
   --light: #8c97b3;
   --rem: #6fa1a8;
   --wake: #c1b08f;
+  --g-s: #e8c06a; --g-a: #86cda6; --g-b: #93bdf0; --g-c: #a9b5c0;
   --sheen: none;
   --sheen-strong: none;
   --rim: 0 0 0 1px var(--line);
@@ -1013,3 +1018,40 @@ body.page-open { overflow: hidden; }
 .research fieldset { border: 1px solid var(--line); border-radius: var(--radius-sm); display: grid; gap: 4px; padding: 8px 10px; margin: 4px 0; }
 .research legend { color: var(--muted); padding: 0 4px; }
 .research .muted { color: var(--muted); margin: 0; }
+
+/* ── readiness: one large letter, the stats behind it, the last seven mornings ── */
+.grade { font-family: var(--sans); font-weight: 650; color: var(--g-c); }
+.grade.g-S { color: var(--g-s); }
+.grade.g-A { color: var(--g-a); }
+.grade.g-B { color: var(--g-b); }
+.readiness[hidden] { display: none; }
+.readiness {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
+  gap: var(--s4) var(--s6); margin-bottom: var(--s5);
+}
+.rd-hero { display: flex; align-items: center; gap: var(--s4); }
+.rd-hero > .grade { font-size: 84px; line-height: 1; font-weight: 700; }
+.rd-hero h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.rd-score { font-size: 32px; line-height: 1.1; font-weight: 600; font-variant-numeric: tabular-nums; }
+.rd-date { color: var(--muted); font-size: 13px; }
+.rd-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: var(--s3) var(--s5); }
+.rd-stat { display: flex; align-items: baseline; gap: var(--s3); }
+.rd-stat > .grade { font-size: 24px; width: 20px; flex: none; }
+.rd-text { min-width: 0; }
+.rd-name { font-weight: 600; }
+.rd-name span { margin-left: var(--s2); font-weight: 500; font-variant-numeric: tabular-nums; }
+.rd-note, .rd-legend { color: var(--muted); font-size: 13px; line-height: 1.4; }
+.rd-week { display: flex; gap: 2px; }
+.rd-day {
+  display: grid; justify-items: center; gap: 2px; min-width: 40px; padding: var(--s2) var(--s1);
+  border: 0; border-radius: var(--radius); background: none; color: var(--muted);
+  font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.rd-day .grade { font-size: 20px; line-height: 1.2; }
+.rd-day:hover { background: var(--hover-fill); }
+.rd-day[aria-pressed="true"] { background: var(--line); color: var(--text); }
+.rd-legend { grid-column: 1 / -1; margin: 0; }
+@media (max-width: 980px) {
+  .readiness { grid-template-columns: minmax(0, 1fr); }
+  .rd-day { flex: 1; min-width: 0; }
+}
