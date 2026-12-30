@@ -149,7 +149,7 @@ async fn main() -> Result<()> {
                 None => println!("  TLS pin  : (none — using device-trusted local CA)"),
             }
             println!();
-            println!("Paste this pairing URI into Open Oura -> Your ring -> Home server backup:");
+            println!("Paste this pairing URI into Tracen -> Ring -> Home server backup:");
             println!("  {}", res.pairing_uri);
         }
 

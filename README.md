@@ -2,7 +2,7 @@
 
 Your health data, on your own devices.
 
-A native iOS app and local web dashboard for Oura: sleep, activity, heart rate,
+A native iOS app, Tracen, and local web dashboard for Oura: sleep, activity, heart rate,
 HRV and long-term trends. Built with SwiftUI and Rust, with direct Bluetooth sync
 and local analysis.
 
@@ -20,6 +20,7 @@ Ring communication and portable algorithms are powered by
 Forked from Th0rgal's wonderful [open_health](https://github.com/Th0rgal/open_health) repo so I could slop up my own additions. Main additions so far are:
 - workout tracking
 - graph readability tweaks
+- letter grades for sleep, rest, recovery, activity and fitness
 
 ## Get started
 

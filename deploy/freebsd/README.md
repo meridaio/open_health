@@ -59,7 +59,7 @@ su -m ourabackup -c \
     --san 192.168.1.50"
 ```
 
-Save the printed `ourabackup://v1?...` pairing URI (or re-print it anytime with `oura-backup-server print-pairing`). Paste it once into the iOS app under **Your ring → Home server backup**.
+Save the printed `ourabackup://v1?...` pairing URI (or re-print it anytime with `oura-backup-server print-pairing`). Paste it once into the iOS app under **Ring → Home server backup**.
 
 ## 4. Install and Enable the `rc.d` Service
 

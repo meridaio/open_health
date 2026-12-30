@@ -53,8 +53,8 @@ xcodebuild test \
 2. **Factory-reset your Gen 4 ring** via the charger dock flip ritual (or via Oura app → Settings → Factory reset, then **close** the official Oura app without re-pairing).
 3. Open **Tracen** on your iPhone → tap the **Ring** tab → **Pair a factory-reset ring**.
    - Gen 4 accepts `SetAuthKey` on the **very first connection** after a factory reset; `RingSync` mints a 16-byte key, installs it, and saves it in your iOS Keychain.
-   - Immediately back up your ring key under **Your ring → Home server backup → Back up key** (passphrase-encrypted on-device).
+   - Immediately back up your ring key under **Ring → Home server backup → Back up key** (passphrase-encrypted on-device).
 
 ## 6. Connect Your FreeBSD Home Backup Server
 
-See [`deploy/freebsd/README.md`](../../deploy/freebsd/README.md) to set up `oura-backup-server` on your FreeBSD box, then paste the `ourabackup://v1?...` pairing URI into **Your ring → Home server backup**.
+See [`deploy/freebsd/README.md`](../../deploy/freebsd/README.md) to set up `oura-backup-server` on your FreeBSD box, then paste the `ourabackup://v1?...` pairing URI into **Ring → Home server backup**.
