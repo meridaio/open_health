@@ -51,7 +51,7 @@ xcodebuild test \
 
 1. **Before resetting:** export any historical data you want from the official Oura app, and turn Bluetooth off on any other device still running the official Oura app.
 2. **Factory-reset your Gen 4 ring** via the charger dock flip ritual (or via Oura app → Settings → Factory reset, then **close** the official Oura app without re-pairing).
-3. Open **Open Oura** on your iPhone → tap the sync button (top right) → **Pair a factory-reset ring**.
+3. Open **Tracen** on your iPhone → tap the **Ring** tab → **Pair a factory-reset ring**.
    - Gen 4 accepts `SetAuthKey` on the **very first connection** after a factory reset; `RingSync` mints a 16-byte key, installs it, and saves it in your iOS Keychain.
    - Immediately back up your ring key under **Your ring → Home server backup → Back up key** (passphrase-encrypted on-device).
 

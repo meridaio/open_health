@@ -5,41 +5,34 @@ same numbers — a **calm, instrument-grade** reading of your ring, with a quiet
 data-science aesthetic. Everything runs locally; the only thing that
 leaves the phone is the optional encrypted backup to your own server.
 
-## Design language — thomas.md Quiet Ink
+## Design language: Tracen
 
-Same paper and ink as [thomas.md](https://thomas.md). A personal health readout
-on warm paper, not a teal glass dashboard.
+Plain Liquid Glass, with letter grades as the one signature. The app is named after a
+training academy, and the grades are the only nod to it: no game art, no mascots.
 
-- **Paper** `#fbfaf6` light · `#131110` dark. Hierarchy from hairlines and weight,
-  not glass or aurora.
-- **Ink** headings `#26231e` / `#efebe2` · body `#57534b` / `#cfc9bf` · muted
-  `#6e695f` / `#a8a195` · links `#2e2b26` / `#e3ddd2` · rules `#e7e3da` / `#2c2925`.
-- **Color is semantic.** Charts and numbers sit in warm ink/gray. Green only
-  when something is genuinely good, orange/red only when there is a problem.
-  Sleep stages are the exception: deep / light / REM / wake keep distinct hues.
-- **Type** New York (system serif) for titles, SF Pro for UI, **SF Mono** for
-  every number, axis and tag.
-- **Surfaces** paper + 1px rules, 10pt radius. No ultraThinMaterial, no teal.
-- Auto light/dark from the system. Respects Reduce Motion / Dynamic Type.
-
-### Signature element — "Night Orbit"
-One reusable radial view: concentric **dashed baseline rings**, a **growing trace**
-for the selected signal across the night, ringed **event nodes**, a faint sweep
-hand. Powers the hero on Today, the hypnogram on Sleep, and the actogram on
-Activity — one visual idea, three uses.
+- **Sky** a soft gradient behind every screen, light from sunrise to sunset and dark
+  after (`Sky.swift`). It carries no drawings.
+- **Glass is for controls**: the tab bar, buttons and toolbars use the native iOS 26
+  styles. Content sits on translucent panels (`obsCard`), not glass.
+- **Grades** S, A, B and C in gold, green, blue and gray. The letter is large, the number
+  is always beside it.
+- **Color is semantic.** Grades, sleep stages, the four vitals, and orange or red for a
+  real problem. Everything else is ink.
+- **Type** the system face throughout, with lined-up digits for readings.
+- Respects Reduce Motion and VoiceOver.
 
 ## Feature parity with the web dashboard
 
 Renders the **same `build_summary()` JSON** — the shared contract. Screens map to
 the existing panels:
 
-1. **Today / Digest** — the one-line digest; Night Orbit hero; vitals as orbiting
-   nodes (HRV, resting HR, skin-temp Δ, SpO₂) each against its baseline ring.
-2. **Sleep** — hypnogram (Night Orbit or refined stage band), TST, efficiency,
+1. **Today** — Readiness, the one-line digest, the five stats, last night, vitals
+   (HRV, resting HR, skin temperature, SpO₂) and the day's movement.
+2. **Sleep** — hypnogram, TST, efficiency,
    timing/regularity, stage breakdown, sleep debt.
 3. **Cardiovascular** — resting HR & HRV trends with baseline bands; VO₂max estimate.
 4. **Blood Oxygen** — nightly SpO₂ % (Oura R→% calibration) + distribution.
-5. **Activity** — actogram (polar), recorded workouts, steps / calories, daily.
+5. **Activity** — movement across the day, recorded workouts, steps / calories, daily.
 6. **Device & Data Health** — battery, sync freshness, streams, event counts.
 
 **Actions:** Sync over BLE (pull-to-refresh + header control) · Profile editor
@@ -58,7 +51,7 @@ the existing panels:
   Features that need Oura's models are web-only; see `docs/clients.md`.
 
 ## Done = 
-Feature-parity with the web dashboard (minus its model features), the Quiet Ink look applied throughout,
+Feature-parity with the web dashboard (minus its model features), the Tracen look applied throughout,
 running fully on the phone on a real ring's data, sharing the Rust core so a web
 change in `build_summary()` flows to iOS with no re-implementation.
 

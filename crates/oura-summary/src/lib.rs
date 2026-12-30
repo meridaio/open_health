@@ -2686,7 +2686,8 @@ pub fn build_summary(
                     e.0 += (mv - 1.0).max(0.0) * weight / 60.0;
                     e.1 += step_rate;
                     let moved = movement.entry(day_idx).or_default();
-                    moved.worn_min += 1;
+                    // Off the finger the ring reports next to nothing, well under lying still.
+                    moved.worn_min += u32::from(mv >= 0.5);
                     moved.active_kcal += (mv - 1.0).max(0.0) * weight / 60.0;
                     moved.steps += step_rate;
                     moved.active_min += match mv {
@@ -3707,6 +3708,70 @@ mod tests {
         assert_eq!(undated[0]["reason"], "accelerated_counter");
         assert_eq!(undated[0]["recoverable"], false);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_week_of_wear_grades_every_stat() {
+        let dir = std::env::temp_dir().join(format!("oura-sum-readiness-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("ring.db");
+        let _ = std::fs::remove_file(&db);
+        drop(Store::open(&db).unwrap());
+        const DAYS: i64 = 8;
+        let (hour, day) = (36_000_i64, 864_000_i64); // deciseconds
+        let midnight = 1_785_024_000_i64; // 2026-07-26 00:00 UTC
+        let cap = midnight + DAYS * 86_400;
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("BEGIN").unwrap();
+        let mut n = 0_i64;
+        let mut add = |tag: i64, name: &str, ds: i64, decoded: Value| {
+            n += 1;
+            conn.execute(
+                "INSERT INTO events (serial, tag, name, ring_timestamp, body, decoded_json, captured_unix)
+                 VALUES ('S1', ?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![tag, name, ds, n.to_le_bytes().to_vec(), decoded.to_string(), cap],
+            )
+            .unwrap();
+        };
+        add(0x42, "time_sync", 0, json!({ "unix_time": midnight }));
+        let mut events: Vec<(i64, i64, &str, Value)> = Vec::new();
+        for d in 0..DAYS {
+            // asleep 00:00 to 07:30, then a day with an hour of walking
+            let (start, end) = (d * day + 600, d * day + 15 * hour / 2);
+            for (i, ds) in (start + 3000..=end).step_by(3000).enumerate() {
+                let hr = 52 + (i as i64 % 5) + d % 2;
+                events.push((ds, 0x5d, "hrv_event", json!({ "hr_bpm": [hr], "rmssd_ms": [48 + d % 3 * 2], "interval_min": 5 })));
+            }
+            // staged by the ring, which is quicker here than our own model
+            let phases: Vec<&str> = (0..(end - start) / 300)
+                .map(|i| ["light", "deep", "light", "rem"][(i / 40 % 4) as usize])
+                .collect();
+            events.push((end, 0x5a, "sleep_phase_data", json!({ "header": 0, "phases": phases })));
+            events.push((end, 0x76, "bedtime_period", json!({ "bedtime_start_ds": start, "bedtime_end_ds": end })));
+            for h in 0..24 {
+                let met = if h == 12 { 3.5 } else { 1.2 };
+                events.push((d * day + h * hour, 0x50, "activity_information", json!({ "met": vec![met; 60] })));
+            }
+        }
+        // The ring counts up; a step back would read as a reboot.
+        events.sort_by_key(|e| e.0);
+        for (ds, tag, name, decoded) in events {
+            add(tag, name, ds, decoded);
+        }
+        conn.execute_batch("COMMIT").unwrap();
+        drop(conn);
+
+        let summary = build_summary(&db, 0.0, &NoModelRunner).unwrap();
+        let mornings = summary["readiness"].as_array().unwrap();
+        assert_eq!(mornings.len(), DAYS as usize, "{mornings:?}");
+        let last = mornings.last().unwrap();
+        assert_eq!(last["date"], "2026-08-02");
+        for key in ["sleep", "rest", "recovery", "activity", "fitness"] {
+            let stat = last["stats"].as_array().unwrap().iter().find(|s| s["key"] == key).unwrap();
+            assert!(stat["score"].is_number() && stat["grade"].is_string(), "{key}: {last}");
+        }
+        assert!(last["score"].is_number(), "{last}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
