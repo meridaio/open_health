@@ -24,8 +24,7 @@ so. To stage with Oura's own validated model instead:
 
 1. **Place the models.** Put your locally-decrypted desktop `.pt` files (plus the
    sleep classifier) in `notes/models/` at the repo root — the first place the runners
-   look. Use the desktop `.pt` / `.bin` files, not the `mobile/*.ptl` (those are for
-   iOS). At minimum, for the hypnogram:
+   look. At minimum, for the hypnogram:
 
    ```
    notes/models/

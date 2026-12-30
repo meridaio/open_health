@@ -122,7 +122,6 @@ def pull() -> int:
             print(f"  pulled {tag}")
             pulled += 1
     print(f"{pulled} model(s) written to {MODELS_OUT}")
-    print("Next: python tools/export_mobile.py   (produces the .ptl for Android/iOS)")
     return 0
 
 

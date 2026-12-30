@@ -7,7 +7,7 @@ features) baked into native arm64 code. This lifts that code symbolically
 (tools/nssa_extract/lift.py: every branch, fcsel/ccmp trick and fadd order), turns
 it into an explicit forest (export.py) and writes the flat table
 `sleepstaging_2_6_0_classifier.bin` read by tools/nssa_classifier.py and
-apps/ios/OuraApp/NssaOps.c. The output is Oura's model: keep it out of git, next to
+tools/nssa_ops.c. The output is Oura's model: keep it out of git, next to
 the other decrypted models.
 
     pip install capstone pyelftools            # lifting

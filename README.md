@@ -4,7 +4,7 @@ Your health data, on your own devices.
 
 A native iOS app and local web dashboard for Oura: sleep, activity, heart rate,
 HRV and long-term trends. Built with SwiftUI and Rust, with direct Bluetooth sync
-and on-device analysis.
+and local analysis.
 
 <p align="center">
   <img src="docs/screenshots/overview.png" width="32%" alt="Daily overview with sleep, activity and vital trends" />
@@ -31,6 +31,6 @@ Forked from Th0rgal's wonderful [open_health](https://github.com/Th0rgal/open_he
 cargo run --release -p oura-cli -- dashboard
 ```
 
-[Dashboard guide](dashboard/README.md) · [Algorithms](docs/algorithms/README.md) · [Architecture](docs/clients-web-and-ios.md) · [macOS setup](docs/macos-setup.md)
+[Dashboard guide](dashboard/README.md) · [Algorithms](docs/algorithms/README.md) · [Architecture](docs/clients.md) · [macOS setup](docs/macos-setup.md)
 
 MIT licensed. See [LICENSE](LICENSE).

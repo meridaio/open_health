@@ -1,32 +1,16 @@
-# xcodegen spec for a *device / TestFlight* build of OuraApp — WITH the on-device
-# torch models (SleepNet / CVA / activity), mirroring build_run_torch.sh.
-#   1. ../build-xcframework.sh                    # device + sim slices of OuraCore (Rust)
-#   2. ../spike/build_libtorch_ios.sh             # libtorch for the simulator
-#      ../spike/build_libtorch_ios.sh device      # libtorch for the device
-#      ../package-libtorch-xcframeworks.sh        # → libtorch-xcframeworks/*.xcframework
-#   3. xcodegen generate                          # writes OuraApp.xcodeproj next to this file
-#   4. open OuraApp.xcodeproj, set your Team, then Product → Archive → TestFlight
-#
-# Paths below are relative to this dir (apps/ios/OuraApp); ../../../ is the repo root.
-# libtorch dylibs, the .ptl models, and oura.db are gitignored local build inputs.
+# The xcodegen spec for OuraApp: the one place that says what goes into the app.
+# CI, Xcode Cloud and the TestFlight workflow build it directly; project-personal.yml
+# includes it and only swaps the signing identity and version.
+#   1. ../build-xcframework.sh     # device + sim slices of OuraCore (Rust)
+#   2. xcodegen generate           # writes OuraApp.xcodeproj next to this file
+# Swift files are picked up by pattern, so a new file needs no edit here. Rerun
+# xcodegen after adding one. Paths are relative to this directory.
 name: OuraApp
 options:
   bundleIdPrefix: md.thomas
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
-
-schemes:
-  OuraApp:
-    build:
-      targets:
-        OuraApp: all
-    test:
-      targets: [OuraAppTests]
-    run:
-      config: Debug
-    archive:
-      config: Release
 
 settings:
   base:
@@ -56,99 +40,22 @@ targets:
         SWIFT_EMIT_LOC_STRINGS: YES
         STRING_CATALOG_GENERATE_SYMBOLS: YES
         TARGETED_DEVICE_FAMILY: "1"   # iPhone-only (target-level, overrides xcodegen's 1,2 default)
-        # on-device torch: bridging header + TORCH flag + C++ + libtorch headers
-        SWIFT_OBJC_BRIDGING_HEADER: TorchBridge.h
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: TORCH
-        CLANG_CXX_LANGUAGE_STANDARD: "c++17"
-        # SYSTEM (not user) header search paths: libtorch headers are third-party
-        # and trip -Wdocumentation / -Wshorten-64-to-32 warnings we can't fix —
-        # system headers are exempt from warnings, keeping the build log clean.
-        SYSTEM_HEADER_SEARCH_PATHS:
-          - $(SRCROOT)/../../../local/libtorch-ios/pytorch/build_ios/install/include
-          - $(SRCROOT)/../../../local/libtorch-ios/pytorch/build_ios/install/include/torch/csrc/api/include
-        # no -lc++ here: TorchBridge.mm makes this a C++ target, so Xcode already
-        # links libc++ — passing it again makes ld warn about a duplicate library.
         OTHER_LDFLAGS: [-lsqlite3, -lz]
-        LD_RUNPATH_SEARCH_PATHS: [$(inherited), "@executable_path/Frameworks"]
     sources:
-      - path: OuraApp.swift
-      - path: Models.swift
-      - path: Core.swift
-      - path: WorkCoordinator.swift
-      - path: Components.swift
-      - path: Reports.swift
-      - path: DayExport.swift
-      - path: RawData.swift
-      - path: ResearchExport.swift
-      - path: HeartRate.swift
-      - path: Theme.swift
-      - path: BLETransport.swift
-      - path: RingSync.swift
-      - path: ProfileSettings.swift
-      - path: EventStore.swift
-      - path: ModelCache.swift
-      - path: ModelProgress.swift
-      - path: SleepStaging.swift
-      - path: IbiCorrection.swift
-      - path: NssaOps.c
-        compilerFlags: [-ffp-contract=off]
-      - path: NssaOps.h
-      - path: CvaModel.swift
-      - path: ActivityModel.swift
-      - path: IllnessModel.swift
-      - path: TorchBridge.mm
-      - path: TorchBridge.h
-      - path: CrashCatch.c
-      - path: CrashCatch.h
-      - path: Diagnostics.swift
-      - path: HealthExport.swift
-      - path: WorkoutStore.swift
-      - path: RunRecorder.swift
-      - path: WorkoutsView.swift
-      - path: BackupManager.swift
-      - path: BackupSettingsView.swift
-      - path: ../generated/oura_core.swift
+      - path: .
+        group: App   # required: without it xcodegen drops the files' group from the project
+        includes: ["**/*.swift", "**/*.c", "**/*.h"]
+        excludes: ["Tests/**", "build/**"]
       - path: Assets.xcassets
-      # bundled models + data (gitignored local files). oura.db is temporary until the
-      # on-device BLE sync lands — then the app builds its own DB from your ring.
-      # NSSA sleep stager + its tree-ensemble classifier (tools/extract_nssa_classifier.py)
-      - path: ../../../notes/models/mobile/sleepstaging_2_6_0.ptl
-        buildPhase: resources
-      - path: ../../../notes/models/mobile/sleepstaging_2_6_0_classifier.bin
-        buildPhase: resources
-      - path: ../../../notes/models/mobile/cva_2_1_0.ptl
-        buildPhase: resources
-      - path: ../../../notes/models/mobile/automatic_activity_detection_3_1_11.ptl
-        buildPhase: resources
-      - path: ../../../notes/models/mobile/steps_motion_decoder_2_0_0.ptl
-        buildPhase: resources
-      - path: ../../../notes/models/mobile/illness_detection_0_5_1.ptl
-        buildPhase: resources
-      - path: ../../../oura.db
-        buildPhase: resources
+      - path: ../generated/oura_core.swift
     dependencies:
       - sdk: HealthKit.framework
       - sdk: CoreLocation.framework
       - sdk: MapKit.framework
       - sdk: Network.framework
-      # Rust core (static lib in an xcframework) — link, don't embed
+      # Rust core (static lib in an xcframework): link, don't embed
       - framework: ../OuraCore.xcframework
         embed: false
-      # libtorch lite interpreter — xcframeworks (device + sim slices) so an archive
-      # picks the right one per SDK. Link AND embed+sign into Frameworks.
-      # Built by: spike/build_libtorch_ios.sh [device] + package-libtorch-xcframeworks.sh
-      - framework: ../libtorch-xcframeworks/libtorch.xcframework
-        embed: true
-        codeSign: true
-      - framework: ../libtorch-xcframeworks/libtorch_cpu.xcframework
-        embed: true
-        codeSign: true
-      - framework: ../libtorch-xcframeworks/libc10.xcframework
-        embed: true
-        codeSign: true
-      - framework: ../libtorch-xcframeworks/libtorch_global_deps.xcframework
-        embed: true
-        codeSign: true
 
   OuraAppTests:
     type: bundle.unit-test
@@ -160,4 +67,15 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: TORCH
+
+schemes:
+  OuraApp:
+    build:
+      targets:
+        OuraApp: all
+    test:
+      targets: [OuraAppTests]
+    run:
+      config: Debug
+    archive:
+      config: Release

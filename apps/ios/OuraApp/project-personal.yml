@@ -1,9 +1,8 @@
-# xcodegen spec for a PERSONAL, MODEL-FREE device build of Open Oura:
-#   • No PyTorch / libtorch / .ptl models required
-#   • Includes Oura Gen 3/4/5 BLE sync, GPS Runs, Ring-only Swims, and FreeBSD LAN Backup/Restore
-#   • Signed with your own Apple Developer Team ID (1-year sideloading profile)
+# xcodegen spec for a PERSONAL device build of Open Oura: everything comes from
+# project.yml, signed with your own Apple Developer Team ID and bundle id
+# (1-year sideloading profile).
 #
-# Quick start on your Mac (handles defaults cleanly):
+# Quick start on your Mac:
 #   1. cd apps/ios && ./build-xcframework.sh
 #   2. cd OuraApp
 #   3. PERSONAL_TEAM_ID=YOUR_TEAM_ID PERSONAL_BUNDLE_ID=dev.yourname.openoura ./generate-personal.sh
@@ -12,94 +11,11 @@
 # Note: XcodeGen supports `${VAR}` (not bash `${VAR:-default}`), so set both env
 # vars when invoking `xcodegen generate --spec project-personal.yml` directly, or use
 # `./generate-personal.sh`.
-name: OuraApp
-options:
-  deploymentTarget:
-    iOS: "17.0"
-  createIntermediateGroups: true
+include: project.yml
 
 settings:
   base:
     MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "1"
     PRODUCT_BUNDLE_IDENTIFIER: "${PERSONAL_BUNDLE_ID}"
-    TARGETED_DEVICE_FAMILY: "1"
-    CODE_SIGN_STYLE: Automatic
-    CODE_SIGN_ENTITLEMENTS: OuraApp.entitlements
     DEVELOPMENT_TEAM: "${PERSONAL_TEAM_ID}"
-    ENABLE_USER_SCRIPT_SANDBOXING: YES
-    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
-    STRING_CATALOG_GENERATE_SYMBOLS: YES
-    ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
-
-targets:
-  OuraApp:
-    type: application
-    platform: iOS
-    settings:
-      base:
-        INFOPLIST_FILE: Info.plist
-        GENERATE_INFOPLIST_FILE: NO
-        SWIFT_EMIT_LOC_STRINGS: YES
-        STRING_CATALOG_GENERATE_SYMBOLS: YES
-        TARGETED_DEVICE_FAMILY: "1"
-        OTHER_LDFLAGS: [-lsqlite3, -lz]
-    sources:
-      - path: OuraApp.swift
-      - path: Models.swift
-      - path: Core.swift
-      - path: WorkCoordinator.swift
-      - path: Components.swift
-      - path: Reports.swift
-      - path: DayExport.swift
-      - path: RawData.swift
-      - path: ResearchExport.swift
-      - path: HeartRate.swift
-      - path: Theme.swift
-      - path: BLETransport.swift
-      - path: RingSync.swift
-      - path: ProfileSettings.swift
-      - path: ModelProgress.swift
-      - path: SleepStaging.swift
-      - path: IbiCorrection.swift
-      - path: CrashCatch.c
-      - path: CrashCatch.h
-      - path: Diagnostics.swift
-      - path: HealthExport.swift
-      - path: WorkoutStore.swift
-      - path: RunRecorder.swift
-      - path: WorkoutsView.swift
-      - path: BackupManager.swift
-      - path: BackupSettingsView.swift
-      - path: ../generated/oura_core.swift
-      - path: Assets.xcassets
-    dependencies:
-      - sdk: HealthKit.framework
-      - sdk: CoreLocation.framework
-      - sdk: MapKit.framework
-      - sdk: Network.framework
-      - framework: ../OuraCore.xcframework
-        embed: false
-
-  OuraAppTests:
-    type: bundle.unit-test
-    platform: iOS
-    sources:
-      - path: Tests
-    dependencies:
-      - target: OuraApp
-    settings:
-      base:
-        GENERATE_INFOPLIST_FILE: YES
-
-schemes:
-  OuraApp:
-    build:
-      targets:
-        OuraApp: all
-    test:
-      targets: [OuraAppTests]
-    run:
-      config: Debug
-    archive:
-      config: Release
