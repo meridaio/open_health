@@ -3707,6 +3707,23 @@ mod tests {
         assert!(dir.join("open_sleep_cache.json").exists());
         let second = build_summary(&db, 0i64, &NoModelRunner).unwrap();
         assert_eq!(second["nights"][0]["stages_full"], night["stages_full"]);
+        
+        // a later sync extends the same night: its old staging must not stay behind
+        let (end, cap) = (end + 600, cap + 3600);
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute(
+            "INSERT INTO events (serial, tag, name, ring_timestamp, body, decoded_json, captured_unix)
+             VALUES ('S1', 118, 'bedtime_period', ?1, ?2, ?3, ?4)",
+            rusqlite::params![end, end.to_le_bytes().to_vec(), json!({ "bedtime_start_ds": start, "bedtime_end_ds": end }).to_string(), cap],
+        )
+        .unwrap();
+        drop(conn);
+        let extended = build_summary(&db, 0i64, &NoModelRunner).unwrap();
+        assert_eq!(extended["nights"][0]["end_ds"], end);
+        let stored: Value = serde_json::from_slice(&std::fs::read(dir.join("open_sleep_cache.json")).unwrap()).unwrap();
+        let keys: Vec<&String> = stored["nights"].as_object().unwrap().keys().collect();
+        assert_eq!(keys.len(), 1, "{keys:?}");
+        assert!(keys[0].starts_with(&format!("{start}:{end}:{cap}:")), "{keys:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -11,7 +11,7 @@
 //! | motion | `sleep_acm_period` (0x72) | one 30 s window ending at the event time |
 
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// `staging_source` of these hypnograms.
@@ -91,6 +91,8 @@ impl Streams {
 pub struct Cache {
     path: PathBuf,
     entries: HashMap<String, Value>,
+    /// Entries asked for since the cache was opened; `save` drops the rest.
+    used: HashSet<String>,
     dirty: bool,
 }
 
@@ -103,11 +105,17 @@ impl Cache {
             .and_then(|v| v["nights"].as_object().cloned())
             .map(|m| m.into_iter().collect())
             .unwrap_or_default();
-        Cache { path, entries, dirty: false }
+        Cache { path, entries, used: HashSet::new(), dirty: false }
     }
 
+    /// Call once every night has been staged: entries no night asked for belong to an
+    /// edited window or to a night that a later sync extended, and are dropped.
     /// Best effort: a read-only folder only costs the time to stage again.
-    pub fn save(&self) {
+    pub fn save(&mut self) {
+        let stored = self.entries.len();
+        let used = &self.used;
+        self.entries.retain(|k, _| used.contains(k));
+        self.dirty |= self.entries.len() != stored;
         if self.dirty {
             static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let body = json!({ "model": oura_sleep::MODEL, "nights": self.entries }).to_string();
@@ -127,20 +135,11 @@ impl Cache {
     pub fn stage(&mut self, streams: &Streams, start_ds: i64, end_ds: i64, captured_unix: i64, age: f64) -> Option<Value> {
         let night = streams.night(start_ds, end_ds, age);
         let key = format!("{start_ds}:{end_ds}:{captured_unix}:{:016x}", night.fingerprint());
+        self.used.insert(key.clone());
         if let Some(hit) = self.entries.get(&key) {
             return (!hit.is_null()).then(|| hit.clone());
         }
         let result = oura_sleep::stage(&night).map(|s| hypnogram(&s, start_ds, end_ds, captured_unix));
-        // An edited window or a later sync replaces that night's older entry without
-        // evicting a distinct boot that happens to share the same relative `start_ds`.
-        let start_s = start_ds.to_string();
-        let cap_s = captured_unix.to_string();
-        self.entries.retain(|k, _| {
-            let mut parts = k.split(':');
-            !(parts.next() == Some(start_s.as_str())
-                && parts.next().is_some()
-                && parts.next() == Some(cap_s.as_str()))
-        });
         self.entries.insert(key, result.clone().unwrap_or(Value::Null));
         self.dirty = true;
         result
@@ -228,27 +227,33 @@ mod tests {
     }
 
     #[test]
-    fn cache_eviction_keeps_distinct_boots_sharing_start_ds() {
+    fn cache_keeps_every_current_night_and_drops_superseded_ones() {
         let dir = std::env::temp_dir().join(format!("oura-open-staging-cache-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("night.db");
         let _ = std::fs::remove_file(dir.join("open_sleep_cache.json"));
+        let streams = Streams::default();
+        // one summary build: open, stage every night, save; returns the stored windows
+        let build = |nights: &[(i64, i64, i64)]| -> Vec<String> {
+            let mut cache = Cache::open(&db);
+            for &(start, epochs, captured) in nights {
+                assert!(cache.stage(&streams, start, start + epochs * EPOCH_DS, captured, 40.0).is_none());
+            }
+            cache.save();
+            let mut keys: Vec<String> = Cache::open(&db).entries.into_keys().map(|k| k.rsplit_once(':').unwrap().0.to_string()).collect();
+            keys.sort();
+            keys
+        };
 
-        let mut cache = Cache::open(&db);
-        let empty = Streams::default();
-        // Two different ring boots sharing the same relative start_ds (1000)
-        assert!(cache.stage(&empty, 1000, 1000 + 5 * EPOCH_DS, 1_700_000_000, 40.0).is_none());
-        assert!(cache.stage(&empty, 1000, 1000 + 5 * EPOCH_DS, 1_700_500_000, 40.0).is_none());
-        assert_eq!(cache.entries.len(), 2);
-
-        // Editing end_ds on the first boot replaces only the first boot's entry
-        assert!(cache.stage(&empty, 1000, 1000 + 6 * EPOCH_DS, 1_700_000_000, 40.0).is_none());
-        assert_eq!(cache.entries.len(), 2);
-        assert!(cache.entries.keys().any(|k| k.contains(":1700500000:")));
-        assert!(cache.entries.keys().any(|k| k.starts_with(&format!("1000:{}:1700000000:", 1000 + 6 * EPOCH_DS))));
-
-        cache.save();
-        assert!(dir.join("open_sleep_cache.json").exists());
+        // two ring boots that share a relative start_ds do not evict each other
+        let (a, b) = ((1000, 5, 1_700_000_000), (1000, 5, 1_700_500_000));
+        assert_eq!(build(&[a, b]), ["1000:2500:1700000000", "1000:2500:1700500000"]);
+        // an edited window replaces only its own night
+        assert_eq!(build(&[(1000, 6, 1_700_000_000), b]), ["1000:2500:1700500000", "1000:2800:1700000000"]);
+        // a later sync that extends the night also moves its captured_unix
+        assert_eq!(build(&[(1000, 7, 1_700_003_600), b]), ["1000:2500:1700500000", "1000:3100:1700003600"]);
+        // a night that is gone is dropped even when nothing new was staged
+        assert_eq!(build(&[b]), ["1000:2500:1700500000"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

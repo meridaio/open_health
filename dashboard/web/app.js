@@ -1230,7 +1230,7 @@ const SCORE_LABELS = {
 function sleepScoreCard(score) {
   const grid = el("div", "metric-grid");
   grid.innerHTML = (score.components || []).map((c) => {
-    const tip = [(c.detail && c.detail.source) || "Your own baseline", c.detail && c.detail.note].filter(Boolean).join(" — ");
+    const tip = [c.detail && c.detail.source, c.detail && c.detail.note].filter(Boolean).join(" — ");
     return `<div class="mc" title="${esc(tip)}"><div class="mc-v">${c.score}</div>` +
       `<div class="mc-k">${esc(SCORE_LABELS[c.key] || c.key)} · ${Math.round(c.weight * 100)}%</div></div>`;
   }).join("");
