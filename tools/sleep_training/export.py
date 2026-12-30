@@ -74,7 +74,7 @@ if __name__ == "__main__":
     ck, out, fx = sys.argv[1:4]
     net = Net()
     S = torch.load(ck)
-    S["bias"] = torch.zeros(5, 5)
+    S["bias"] = torch.zeros(6, 5)
     net.load_state_dict(S)
     net = halved(net)
     open(out, "wb").write(blob(net))

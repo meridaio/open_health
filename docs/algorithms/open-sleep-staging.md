@@ -36,24 +36,26 @@ was not trained on**. Kappa is agreement beyond chance over four stages.
 
 | Test | Nights | Accuracy | Kappa | Wake / light / deep / REM found |
 | --- | --- | --- | --- | --- |
-| BOAS: pulse sensor and head motion, home-style nights | 92 | 81.4% | 0.67 | 82 / 82 / 64 / 82% |
-| sleep-accel: Apple Watch heart rate and wrist motion | 31 | 74.4% | 0.59 | 53 / 78 / 74 / 74% |
-| HMC clinic patients, pulse only | 20 | 73.6% | 0.60 | 70 / 84 / 50 / 76% |
-| CinC 2018 clinic patients, pulse only | 60 | 72.8% | 0.55 | 58 / 80 / 58 / 76% |
+| BOAS: pulse sensor and head motion | 92 | 81.1% | 0.67 | 79 / 83 / 62 / 81% |
+| sleep-accel: Apple Watch heart rate and wrist motion | 31 | 72.7% | 0.57 | 52 / 72 / 81 / 77% |
+| BIDSleep: Apple Watch at home, scored from an EEG headband | 97 | 70.9% | 0.57 | 56 / 78 / 70 / 66% |
+| HMC clinic patients, pulse only | 20 | 72.8% | 0.59 | 70 / 83 / 49 / 75% |
+| CinC 2018 clinic patients, pulse only | 60 | 72.7% | 0.55 | 56 / 81 / 55 / 76% |
 
-BOAS and sleep-accel are five-fold cross-validation, split by person: each night is scored by a
+BOAS, sleep-accel and BIDSleep are five-fold cross-validation, split by person: each night is scored by a
 model that never saw that person. HMC and CinC nights were held out of all training. The shipped
-weights are the average of the five fold models, so BOAS and sleep-accel cannot test that exact
+weights are the average of the five fold models, so those three cannot test that exact
 file; HMC and CinC do.
 
 Night totals and the sleep score, ours against the same score computed from the lab's stages:
 
 | Test | Asleep | Awake after onset | Deep | REM | Score |
 | --- | --- | --- | --- | --- | --- |
-| BOAS | 13 min | 14 min | 32 min (25 too many) | 17 min | 6 points |
-| sleep-accel | 19 min | 11 min | 29 min (13 too many) | 25 min | 6 points |
-| HMC, pulse only | 26 min | 20 min | 44 min (36 too few) | 19 min | 9 points |
-| CinC, pulse only | 35 min | 27 min | 32 min | 21 min | 13 points |
+| BOAS | 15 min | 13 min | 29 min (21 too many) | 18 min | 7 points |
+| sleep-accel | 18 min | 12 min | 39 min (31 too many) | 27 min | 6 points |
+| BIDSleep | 18 min | 13 min | 27 min | 29 min (14 too few) | 7 points |
+| HMC, pulse only | 26 min | 20 min | 45 min (37 too few) | 18 min | 9 points |
+| CinC, pulse only | 35 min | 27 min | 33 min | 21 min | 13 points |
 
 Values are the mean size of the error per night.
 
@@ -69,10 +71,11 @@ different people and labs, so they are a yardstick, **not a head-to-head result*
   simulated, by writing public nights into the app's database format.
 - **Not compared with Oura's model on the same nights.** The app shows the agreement for nights
   where Oura's stages are present, but agreement is not accuracy.
-- **A new sensor can cost accuracy.** Before any Apple Watch data was used in training, an
-  earlier version scored kappa 0.40 on sleep-accel; fixing how sparse heart rate and sensor
-  noise are read raised that to 0.49, and training on other people's watch nights to 0.59. Expect
-  something like the first two on an unfamiliar sensor.
+- **New people on a new setup score lower.** The cleanest test we have: the version trained
+  before BIDSleep was added met those 97 nights cold and scored **kappa 0.51, 67.7%**. Training
+  on other people's BIDSleep nights raised that to 0.57. A ring is a new setup too, so expect
+  something like the first number until there is ring data to train on. (Before any watch data
+  at all, an early version scored 0.40 on sleep-accel.)
 - **Deep sleep is the weakest total.** Labs disagree: BOAS scorers mark 4% of the night as deep,
   HMC scorers 20%. Trust a wearer's trend more than one night's minutes.
 - **Clinic nights have no worn motion sensor.** Training used chin-muscle bursts as a stand-in,
@@ -98,6 +101,7 @@ with its source. Following [Ohayon 2017](https://escholarship.org/uc/item/9xc5x5
 | [CAP Sleep Database](https://doi.org/10.13026/C2VC79), Terzano et al. | 107 clinic nights | ODC-By 1.0 |
 | [BOAS, OpenNeuro ds005555](https://openneuro.org/datasets/ds005555) | 113 scored nights | CC0 |
 | [Motion and heart rate from a wrist-worn wearable](https://physionet.org/content/sleep-accel/), Walch et al. | 31 nights | ODC-By 1.0 |
+| [BIDSleep 1.0.1](https://doi.org/10.13026/rees-1092), University of Massachusetts Lowell | 97 nights from 47 people, of 253 | ODC-By 1.0 |
 
 The recordings are not in this repository; the shipped weights are derived from them. PhysioNet:
 Goldberger et al., *Circulation* 101(23), 2000. No Open Health user's data was used.
@@ -113,12 +117,13 @@ python fetch.py                       # folders and metadata
 python prepare_cinc.py                # heartbeats and labels; raw files are deleted as it goes
 python prepare_edf.py hmc 4; python prepare_edf.py cap 4; python prepare_edf.py boas 4
 python prepare_accel.py
+python prepare_bid.py 4 2             # two nights per person; the server is slow, about an hour
 python pretrain.py pre                # clinic nights
-python finetune.py fin --init $OPEN_SLEEP_WORK/ckpt/pre.pt --ep 10 --lr 6e-4 \
-    --nc 260 --rep 2 --accel 1 --bs 12 -j 5
-python merge.py fin 01234 hmcval cincval
-python nightly.py fin                 # the two tables above
-python export.py $OPEN_SLEEP_WORK/ckpt/fin_soup_hmc.pt \
+python finetune.py watch --init $OPEN_SLEEP_WORK/ckpt/pre.pt --ep 10 --lr 6e-4 \
+    --nc 260 --rep 2 --watch 'accel bid' --bs 12 -j 5
+python merge.py watch 01234 hmcval cincval
+python nightly.py watch                 # the two tables above
+python export.py $OPEN_SLEEP_WORK/ckpt/watch_soup_hmc.pt \
     ../../crates/oura-sleep/data/open_sleep.bin ../../crates/oura-sleep/tests/fixtures/parity.json
 cargo test -p oura-sleep
 ```

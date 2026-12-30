@@ -14,7 +14,7 @@ def get(url, out, tries=4):
 
 
 if __name__ == "__main__":
-    for d in ("tmp", "meta", "npz/cinc", "npz/hmc", "npz/cap", "npz/boas", "npz/accel"):
+    for d in ("tmp", "meta", "npz/cinc", "npz/hmc", "npz/cap", "npz/boas", "npz/accel", "npz/bid"):
         os.makedirs(f"{WORK}/data/{d}", exist_ok=True)
     for d in ("ckpt", "oof"):
         os.makedirs(f"{WORK}/{d}", exist_ok=True)

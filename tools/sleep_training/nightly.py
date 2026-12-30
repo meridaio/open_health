@@ -71,17 +71,19 @@ if __name__ == "__main__":
     name = sys.argv[1]
     with open(WORK + f"/oof/{name}.pkl", "rb") as f:
         R = pickle.load(f)
-    bias = [torch.load(WORK + f"/ckpt/{name}_{k}.pt")["bias"].detach().numpy() for k in range(K)]
-    for ds, row in (("boas", 3), ("accel", 4)):
+    bias = [padded(torch.load(WORK + f"/ckpt/{name}_{k}.pt"))["bias"].detach().numpy() for k in range(K)]
+    for ds, row in (("boas", 3), ("accel", 4), ("bid", 5)):
         nights = load(ds)
         fold = dict(zip([d["id"] for d in nights], folds(nights)))
+        if not nights or nights[0]["id"] not in R:
+            continue
         D = [d for d in nights if d["id"] in R and d["mot"] is not None]
         P = [rebias(R[d["id"]], bias[fold[d["id"]]][row], bias[fold[d["id"]]][SHIPPED]) for d in D]
         report(D, P, f"{ds} as shipped")
         compare(D, P, ds)
     torch.set_num_threads(4)
     net = Net()
-    net.load_state_dict(torch.load(WORK + f"/ckpt/{name}_soup_hmc.pt"))
+    net.load_state_dict(padded(torch.load(WORK + f"/ckpt/{name}_soup_hmc.pt")))
     for h in ("hmcval", "cincval"):
         D = held(h)
         for d in D:

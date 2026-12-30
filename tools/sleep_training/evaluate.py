@@ -1,4 +1,4 @@
-"""Score checkpoints on held-out sets. usage: evaluate.py <set> ckpt[,ckpt...]   (set = accel | hmcval | cincval)"""
+"""Score checkpoints on held-out sets. usage: evaluate.py <set> ckpt[,ckpt...]   (set = accel | bid | hmcval | cincval)"""
 
 import os
 import sys
@@ -8,8 +8,8 @@ from finetune import *
 
 
 def held(k):
-    if k == "accel":
-        return load("accel")
+    if k in ("accel", "bid"):
+        return load(k)
     s = k[:-3]
     D = load(s)
     r = np.random.default_rng(3).permutation(len(D))
@@ -20,7 +20,7 @@ def ens(cks, D, ds):
     P = None
     for c in cks:
         net = Net()
-        net.load_state_dict(torch.load(c))
+        net.load_state_dict(padded(torch.load(c)))
         q = predict(net, D, None, ds is not None)
         P = q if P is None else [a + b for a, b in zip(P, q)]
     return [p / len(cks) for p in P]

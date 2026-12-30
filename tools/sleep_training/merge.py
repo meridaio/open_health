@@ -35,5 +35,5 @@ if __name__ == "__main__":
     for h in sys.argv[3:]:
         D = held(h)
         net = Net()
-        net.load_state_dict(torch.load(WORK + f"/ckpt/{name}_0.pt"))
+        net.load_state_dict(padded(torch.load(WORK + f"/ckpt/{name}_0.pt")))
         report(D, predict(net, D), f"single0 {h}")

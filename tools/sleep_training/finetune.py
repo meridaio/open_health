@@ -19,7 +19,7 @@ def folds(D):
     if D[0]["ds"] == "accel":
         r = np.random.default_rng(7).permutation(len(D))
         return [int(np.where(r == i)[0][0]) % K for i in range(len(D))]
-    p = pids()
+    p = {d["id"]: d["id"][-4:-2] for d in D} if D[0]["ds"] == "bid" else pids()  # Bidslab07_3: person 07, night 3
     u = sorted({p[d["id"]] for d in D}, key=int)
     r = np.random.default_rng(7).permutation(len(u))
     f = {u[j]: i % K for i, j in enumerate(r)}
@@ -58,16 +58,14 @@ def run(a):
     F = folds(D)
     tr = [d for d, f in zip(D, F) if f != k]
     te = [d for d, f in zip(D, F) if f == k]
-    if A.accel:
-        D = load("accel")
+    for w in A.watch.split():
+        D = load(w)
         F = folds(D)
         tr += [d for d, f in zip(D, F) if f != k]
         te += [d for d, f in zip(D, F) if f == k]
     net = Net(p=A.drop)
     if A.init:
-        S = torch.load(A.init)
-        S["bias"] = torch.cat([S["bias"], torch.zeros(5 - len(S["bias"]), 5)])
-        net.load_state_dict(S)
+        net.load_state_dict(padded(torch.load(A.init)))
     lg = open(WORK + f"/oof/{A.name}_{k}.log", "w")
     fit(
         net,
@@ -84,6 +82,12 @@ def run(a):
     torch.save(net.state_dict(), WORK + f"/ckpt/{A.name}_{k}.pt")
     P = predict(net, te)
     return [(d["id"], p) for d, p in zip(te, P)]
+
+
+def padded(S):
+    """Older checkpoints have fewer scoring-convention rows; the missing ones start at zero."""
+    S["bias"] = torch.cat([S["bias"], torch.zeros(6 - len(S["bias"]), 5)])
+    return S
 
 
 def report(D, P, t=""):
@@ -108,7 +112,7 @@ if __name__ == "__main__":
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--pm", type=float, default=0.15)
     p.add_argument("--drop", type=float, default=0.15)
-    p.add_argument("--accel", type=int, default=0)
+    p.add_argument("--watch", default="", help="watch datasets to add, e.g. 'accel bid'")
     p.add_argument("--nc", type=int, default=0)
     p.add_argument("--rep", type=int, default=3)
     p.add_argument("-j", type=int, default=4)
@@ -121,6 +125,6 @@ if __name__ == "__main__":
     report(D, P, A.name)
     m = [i for i, d in enumerate(D) if d["mot"] is not None]
     report([D[i] for i in m], [P[i] for i in m], A.name + " motion")
-    if A.accel:
-        D = load("accel")
-        report(D, [R[d["id"]] for d in D], A.name + " accel")
+    for w in A.watch.split():
+        D = load(w)
+        report(D, [R[d["id"]] for d in D], f"{A.name} {w}")

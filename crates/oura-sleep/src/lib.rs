@@ -11,7 +11,7 @@ pub mod net;
 use std::sync::OnceLock;
 
 /// Names the weights, so stored results from an older model are not reused.
-pub const MODEL: &str = "open-sleep-1";
+pub const MODEL: &str = "open-sleep-2";
 static WEIGHTS: &[u8] = include_bytes!("../data/open_sleep.bin");
 
 /// Fewer epochs than this (20 min) is not staged.

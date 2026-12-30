@@ -47,7 +47,7 @@ def load(ds, emg=True):
         d = dict(ds=ds, id=s, lab=lab, n=n, age=A.get((ds, s)), mot=None, alt=None, hronly=False)
         if (lab >= 0).sum() < 240 or len(set(lab[lab >= 0])) < 3:
             continue
-        if ds == "accel":
+        if ds in ("accel", "bid"):
             h = z["hr"]
             ok = (h[:, 1] > 30) & (h[:, 1] < 180)
             h = h[ok]
@@ -146,7 +146,7 @@ def kappa(c):
     return (po - pe) / (1 - pe)
 
 
-DSI = {"cinc": 0, "hmc": 1, "cap": 2, "boas": 3, "accel": 4}
+DSI = {"cinc": 0, "hmc": 1, "cap": 2, "boas": 3, "accel": 4, "bid": 5}
 M4 = np.array([0, 1, 1, 2, 3])  # W L D R
 
 

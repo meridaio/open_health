@@ -45,7 +45,7 @@ class Net(nn.Module):
         s.r = nn.ModuleList([Res(c, d, p) for d in (1, 2, 4, 8, 16, 32, 1, 2, 4, 8, 16, 32)])
         s.n = LN(c)
         s.o = nn.Conv1d(c, 5, 1)
-        s.bias = nn.Parameter(torch.zeros(5, 5))
+        s.bias = nn.Parameter(torch.zeros(6, 5))
         s.p = nn.Dropout(p)
 
     def forward(s, q, f, ds=None):
