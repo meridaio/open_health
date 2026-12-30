@@ -4,7 +4,7 @@ import HealthKit
 import Darwin
 
 /// Writes ring-derived samples to Apple Health and removes ones we previously
-/// saved that no longer exist (a dropped false-positive hike, a restaged night).
+/// saved that no longer exist (a restaged or re-dated night).
 /// Off unless the user turns it on in Profile. All samples are tagged with a
 /// sync identifier so Health can replace them and we can find them to delete.
 final class HealthExport: ObservableObject {
@@ -38,7 +38,7 @@ final class HealthExport: ObservableObject {
     }
 
     static var shareTypes: Set<HKSampleType> {
-        var types: Set<HKSampleType> = [HKObjectType.workoutType()]
+        var types: Set<HKSampleType> = []
         if let t = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) { types.insert(t) }
         if let t = HKObjectType.quantityType(forIdentifier: .heartRate) { types.insert(t) }
         if let t = ringHRVType { types.insert(t) }
@@ -159,8 +159,7 @@ final class HealthExport: ObservableObject {
         }
 
         let samples = buildSamples(summary)
-        let workouts = plannedWorkouts(summary.workouts)
-        dlog("health", "export \(samples.count) samples, \(workouts.count) workouts")
+        dlog("health", "export \(samples.count) samples")
         let types = Self.reconciliationTypes(canShare: canShare)
         let collect = DispatchGroup()
         let collectionLock = NSLock()
@@ -182,12 +181,12 @@ final class HealthExport: ObservableObject {
             return
         }
         // Even a now-empty export must reconcile legacy HRV records.
-        if samples.isEmpty, workouts.isEmpty, ours.isEmpty {
+        if samples.isEmpty, ours.isEmpty {
             DispatchQueue.main.async { self.status = "Nothing to export. Check Apple Health permissions for Open Oura." }
             return
         }
 
-        let wantedIDs = Set(samples.compactMap(Self.syncID) + workouts.map(\.syncID))
+        let wantedIDs = Set(samples.compactMap(Self.syncID))
         let stale = ours.filter { sample in
             guard let id = Self.syncID(sample) else { return true }
             return !wantedIDs.contains(id)
@@ -197,7 +196,6 @@ final class HealthExport: ObservableObject {
             guard let id = Self.syncID($0) else { return true }
             return !existingIDs.contains(id)
         }
-        let freshWorkouts = workouts.filter { !existingIDs.contains($0.syncID) }
 
         let write = DispatchGroup()
         var writeError: Error?
@@ -217,15 +215,7 @@ final class HealthExport: ObservableObject {
             }
             write.wait()
         }
-        if writeError == nil {
-            for workout in freshWorkouts {
-                if let error = saveWorkout(workout) {
-                    writeError = error
-                    break
-                }
-            }
-        }
-        let added = freshSamples.count + freshWorkouts.count
+        let added = freshSamples.count
         DispatchQueue.main.async {
             if let writeError {
                 self.status = writeError.localizedDescription
@@ -253,7 +243,6 @@ final class HealthExport: ObservableObject {
         // Force one reconciliation after upgrading from the mislabeled SDNN
         // writer, and another when the OS first supports the proper RMSSD type.
         var parts = ["hrv-rmssd-v1:\(ringHRVType?.identifier ?? "unavailable")"]
-        parts.append(contentsOf: s.workouts.filter { $0.isWorkout >= 0.5 }.map(\.id).sorted())
         for n in s.nights {
             let st = n.hypnogram ?? []
             parts.append("n\(n.start_ds ?? 0):\(st.count):\(st.reduce(0, +)):\(n.hrv_ms ?? 0):\(n.rhr ?? 0)")
@@ -280,55 +269,6 @@ final class HealthExport: ObservableObject {
 
     private static func syncID(_ sample: HKObject) -> String? {
         sample.metadata?[HKMetadataKeySyncIdentifier] as? String
-    }
-
-    private struct PlannedWorkout {
-        let id: String
-        let type: HKWorkoutActivityType
-        let start: Date
-        let end: Date
-        var syncID: String { HealthExport.syncPrefix + "workout.\(id)" }
-    }
-
-    private func plannedWorkouts(_ workouts: [WorkoutSession]) -> [PlannedWorkout] {
-        guard canShare(HKObjectType.workoutType()) else { return [] }
-        var out: [PlannedWorkout] = []
-        for w in workouts where w.isWorkout >= 0.5 {
-            guard let (start, end) = Self.workoutDates(w) else { continue }
-            out.append(PlannedWorkout(id: w.id, type: Self.activityType(w.label), start: start, end: end))
-        }
-        return out
-    }
-
-    /// Historical workouts must go through `HKWorkoutBuilder`; the old
-    /// `HKWorkout(activityType:start:end:…)` initializers are deprecated.
-    private func saveWorkout(_ plan: PlannedWorkout) -> Error? {
-        let config = HKWorkoutConfiguration()
-        config.activityType = plan.type
-        let builder = HKWorkoutBuilder(healthStore: store, configuration: config, device: .local())
-        let group = DispatchGroup()
-        var result: Error?
-        func fail(_ error: Error?, fallback: String) {
-            result = error ?? NSError(domain: "open_oura", code: 2,
-                                      userInfo: [NSLocalizedDescriptionKey: fallback])
-            group.leave()
-        }
-        group.enter()
-        builder.beginCollection(withStart: plan.start) { success, error in
-            guard success else { fail(error, fallback: "Could not start workout collection."); return }
-            builder.addMetadata(Self.meta("workout.\(plan.id)")) { success, error in
-                guard success else { fail(error, fallback: "Could not tag workout."); return }
-                builder.endCollection(withEnd: plan.end) { success, error in
-                    guard success else { fail(error, fallback: "Could not end workout collection."); return }
-                    builder.finishWorkout { _, error in
-                        result = error
-                        group.leave()
-                    }
-                }
-            }
-        }
-        group.wait()
-        return result
     }
 
     private func sleepSamples(_ night: NightRow) -> [HKObject] {
@@ -436,18 +376,6 @@ final class HealthExport: ObservableObject {
         store.authorizationStatus(for: type) == .sharingAuthorized
     }
 
-    private static func workoutDates(_ w: WorkoutSession) -> (Date, Date)? {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = .current
-        f.dateFormat = "yyyy-MM-dd HH:mm"
-        guard let start = f.date(from: w.start) else { return nil }
-        let day = String(w.start.prefix(10))
-        guard var end = f.date(from: "\(day) \(w.end)") else { return nil }
-        if end <= start { end = Calendar.current.date(byAdding: .day, value: 1, to: end) ?? end }
-        return (start, end)
-    }
-
     private static func nightInterval(_ n: NightRow) -> (Date, Date)? {
         guard let ymd = n.ymd, let startHM = n.start, let endHM = n.end else { return nil }
         let f = DateFormatter()
@@ -458,30 +386,5 @@ final class HealthExport: ObservableObject {
         var end = f.date(from: "\(ymd) \(endHM)") ?? start
         if end <= start { end = Calendar.current.date(byAdding: .day, value: 1, to: end) ?? end }
         return (start, end)
-    }
-
-    private static func activityType(_ label: String) -> HKWorkoutActivityType {
-        let l = label.lowercased()
-        switch true {
-        case l.contains("hik"): return .hiking
-        case l.contains("walk"): return .walking
-        case l.contains("run"): return .running
-        case l.contains("cycl"), l.contains("bik"): return .cycling
-        case l.contains("swim"): return .swimming
-        case l.contains("row"): return .rowing
-        case l.contains("strength"): return .traditionalStrengthTraining
-        case l.contains("yoga"): return .yoga
-        case l.contains("pilates"): return .pilates
-        case l.contains("hiit"): return .highIntensityIntervalTraining
-        case l.contains("elliptical"): return .elliptical
-        case l.contains("ski"): return .crossCountrySkiing
-        case l.contains("snowboard"): return .snowboarding
-        case l.contains("climb"): return .climbing
-        case l.contains("golf"): return .golf
-        case l.contains("dance"): return .cardioDance
-        case l.contains("box"): return .boxing
-        case l.contains("martial"): return .martialArts
-        default: return .other
-        }
     }
 }

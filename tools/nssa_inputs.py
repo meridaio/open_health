@@ -1,6 +1,6 @@
 """Inputs for Oura's NSSA sleep stager (sleepstaging_2_6_0), built the way the
-official Android app builds them. Pure Python (no torch) and mirrored line by line
-in apps/ios/OuraApp/SleepStaging.swift; tests live in tools/test_nssa_inputs.py.
+official Android app builds them. Pure Python (no torch); tests live in
+tools/test_nssa_inputs.py.
 
 Official pipeline (decompiled 7.18.0, see docs/algorithms/sleep-staging.md):
 

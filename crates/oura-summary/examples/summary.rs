@@ -2,8 +2,7 @@
 //! the iOS app renders, computed on the desktop.
 //!
 //! The point is debugging an app that lives on a phone: pull or export its `oura.db`,
-//! run this, and you see exactly what the app sees (model-free — the on-device torch
-//! panels stay null, everything signal-derived is identical).
+//! run this, and you see exactly what the app sees (model-free, like the app).
 //!
 //! ```sh
 //! cargo run -p oura-summary --example summary -- /path/to/oura.db 3

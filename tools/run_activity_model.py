@@ -79,7 +79,7 @@ def tensor(rows, columns, window=None):
     A series with no sample inside that span is dropped entirely by the model's
     valid-time clipping, after which it indexes the empty tensor and throws. A NaN
     placeholder at the first MET minute keeps the channel present (it is treated as
-    missing data). Mirror of ActivityModel.matrix on iOS.
+    missing data).
     """
     if window is not None:
         lo, hi = window
@@ -101,7 +101,6 @@ def model_would_reject(met, motion, temperature, heart_rate, step_rows):
     With fewer than MIN_VALID_METS worn MET minutes before the last motion sample the
     valid window collapses to minute 0 and the graph indexes an empty MET tensor.
     Such a day has no evaluable data: skip it instead of catching the exception.
-    Kept identical to ActivityModel.isDegenerate on iOS.
     """
     import math
     last = lambda rows: rows[-1][0] if rows else 0.0
@@ -114,18 +113,11 @@ def model_would_reject(met, motion, temperature, heart_rate, step_rows):
     return met[0][0] > last_valid
 
 
-STEP_MODEL_MOBILE = MODEL.parent / "mobile" / "steps_motion_decoder_2_0_0.ptl"
-
-
 def load_step_decoder():
-    """The gait decoder: the full TorchScript when installed, else the mobile export
-    (same weights, lite-interpreter bytecode) that ships in the iOS app. Without it
-    the model runs on MET/motion alone and finds far fewer sessions than the app."""
+    """The gait decoder. Without it the model runs on MET/motion alone and finds far
+    fewer sessions than the official app."""
     if STEP_MODEL.exists():
         return torch.jit.load(str(STEP_MODEL), map_location="cpu").eval()
-    if STEP_MODEL_MOBILE.exists():
-        from torch.jit.mobile import _load_for_lite_interpreter
-        return _load_for_lite_interpreter(str(STEP_MODEL_MOBILE))
     return None
 
 
@@ -134,7 +126,7 @@ def decode_stepmotion(db, unix_seconds, enabled, epochs):
         return []
     decoder = load_step_decoder()
     if decoder is None:
-        print(f"warning: step decoder not found ({STEP_MODEL} or {STEP_MODEL_MOBILE}); "
+        print(f"warning: step decoder not found ({STEP_MODEL}); "
               "running without gait features, expect fewer and differently labelled sessions",
               file=sys.stderr)
         return []
@@ -160,7 +152,7 @@ def decode_stepmotion(db, unix_seconds, enabled, epochs):
     if not raw:
         return []
     # The decoder windows consecutive packets: feed them in time order (the DB is in
-    # capture order, which interleaves boots after a re-anchor), as the iOS app does.
+    # capture order, which interleaves boots after a re-anchor).
     order = sorted(range(len(raw)), key=lambda i: timestamps[i])
     raw, timestamps = [raw[i] for i in order], [timestamps[i] for i in order]
     with torch.no_grad():

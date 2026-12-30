@@ -75,7 +75,7 @@ class StreamTests(unittest.TestCase):
 
 
 class FixtureTests(unittest.TestCase):
-    def test_shared_swift_fixture_is_current(self):
+    def test_fixture_is_current(self):
         fixture = make_nssa_fixture.FIXTURE.read_text()
         import json
         self.assertEqual(json.loads(fixture), json.loads(json.dumps(make_nssa_fixture.build())))

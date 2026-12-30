@@ -131,7 +131,7 @@ final class DiagStore: NSObject, ObservableObject, @unchecked Sendable {
             if self.size + data.count > self.segmentLimit { self.rotate() }
             do { try self.file?.write(contentsOf: data); self.size += data.count }
             catch { /* Diagnostics must not crash or recursively log disk failures. */ }
-            if line.contains(" error [sync]") || line.contains(" error [db]") || line.contains(" error [models]") {
+            if line.contains(" error [sync]") || line.contains(" error [db]") || line.contains(" error [summary]") {
                 let url = self.root.appendingPathComponent("crashes/operation-failure_\(UUID().uuidString).log")
                 try? data.write(to: url, options: .atomic)
                 self.prune(); self.refreshLists()
@@ -192,7 +192,7 @@ final class DiagStore: NSObject, ObservableObject, @unchecked Sendable {
     static func incidentPreview(_ body: String, kind: String) -> String {
         let lines = body.split(separator: "\n")
         if kind == "operation-failure" {
-            // A Torch exception can end with dozens of stack frames. Keep its
+            // A failure can end with dozens of stack frames. Keep its
             // leading cause and input context in the summary; full exports retain
             // the trace. Older records can include a dropped-record notice first.
             let start = lines.firstIndex { $0.contains(" error [") } ?? lines.startIndex

@@ -1,7 +1,7 @@
 import Foundation
 import UIKit
 
-/// One owner of the database at a time. No Swift actor blocks on SQLite or Torch.
+/// One owner of the database at a time. No Swift actor blocks on SQLite.
 actor WorkGate {
     static let shared = WorkGate()
     private var held = false
@@ -16,7 +16,7 @@ actor WorkGate {
     }
 }
 
-/// A generation token follows work onto its serial worker thread and cache queue.
+/// A generation token for one summary load.
 final class AnalysisRun: @unchecked Sendable {
     private let lock = NSLock()
     private var stopped = false
@@ -27,14 +27,6 @@ final class AnalysisRun: @unchecked Sendable {
     }
     var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return stopped || ProcessInfo.processInfo.systemUptime >= deadline }
     func cancel() { lock.lock(); stopped = true; lock.unlock() }
-    static var current: AnalysisRun? { Thread.current.threadDictionary["oura.analysis"] as? AnalysisRun }
-    static var cancelled: Bool { current?.isCancelled ?? false }
-    static func check() throws { if cancelled { throw CancellationError() } }
-    func perform<T>(_ body: () -> T) -> T {
-        Thread.current.threadDictionary["oura.analysis"] = self
-        defer { Thread.current.threadDictionary.removeObject(forKey: "oura.analysis") }
-        return body()
-    }
 }
 
 @MainActor

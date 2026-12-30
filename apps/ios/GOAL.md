@@ -2,7 +2,8 @@
 
 A native iOS client to the same local Rust core as the web dashboard. Same data,
 same numbers — a **calm, instrument-grade** reading of your ring, with a quiet
-data-science aesthetic. Everything on-device; nothing leaves the phone.
+data-science aesthetic. Everything runs locally; the only thing that
+leaves the phone is the optional encrypted backup to your own server.
 
 ## Design language — thomas.md Quiet Ink
 
@@ -36,49 +37,41 @@ the existing panels:
    nodes (HRV, resting HR, skin-temp Δ, SpO₂) each against its baseline ring.
 2. **Sleep** — hypnogram (Night Orbit or refined stage band), TST, efficiency,
    timing/regularity, stage breakdown, sleep debt.
-3. **Cardiovascular** — resting HR & HRV trends with baseline bands; cardiovascular
-   age (CVA) as a single quiet gauge.
+3. **Cardiovascular** — resting HR & HRV trends with baseline bands; VO₂max estimate.
 4. **Blood Oxygen** — nightly SpO₂ % (Oura R→% calibration) + distribution.
-5. **Activity** — actogram (polar), automatic sessions, steps / calories, daily.
+5. **Activity** — actogram (polar), recorded workouts, steps / calories, daily.
 6. **Device & Data Health** — battery, sync freshness, streams, event counts.
 
 **Actions:** Sync over BLE (pull-to-refresh + header control) · Profile editor
 (age/sex/height/weight/ring size) · feature toggles · ring-key entry.
 
-## Architecture (already validated — see [ios-client-spike])
+## Architecture
 
 - **SwiftUI** app under `apps/ios/`. Charts hand-drawn in Canvas/Swift Charts —
   no third-party UI deps (keeps the look bespoke and offline).
-- **Shared Rust core** via `oura-ffi` → `oura-core` (UniFFI `.xcframework`):
+- **Shared Rust core** via `oura-core` (UniFFI `.xcframework`):
   `oura-protocol` · `oura-analysis` · `oura-store` · `oura-link` reused as-is;
   `build_summary()` is the single source of truth shared with the web client.
 - **BLE**: CoreBluetooth implements the `oura-link::Transport` trait (native
   permissions/background); auth + sync logic stays in Rust.
-- **ML models**: TorchScript `.ptl` (lite interpreter, bit-exact vs `.pt`) run via
-  a Swift torch runner that returns the **same `--json`** the Python runners do —
-  the model seam is unchanged, so web and iOS never diverge.
+- **No ML models**: the app shows what the shared core computes from the ring's data.
+  Features that need Oura's models are web-only; see `docs/clients.md`.
 
 ## Done = 
-Feature-parity with the web dashboard, the Observatory look applied throughout,
-running fully on-device on a real ring's data, sharing the Rust core so a web
+Feature-parity with the web dashboard (minus its model features), the Quiet Ink look applied throughout,
+running fully on the phone on a real ring's data, sharing the Rust core so a web
 change in `build_summary()` flows to iOS with no re-implementation.
 
 ## Non-goals (v1)
 Cloud sync · accounts · live realtime (`viz`/`game`) — all later. v1 is the offline
 dashboard, done beautifully. Android is a non-goal.
 
-## Status (foundation built & verified on the iOS 26.4 simulator)
-- ✅ **`oura-core` UniFFI `.xcframework`** — `crates/oura-core` exposes `summary_json`/
-  `quick_summary_json`/`rmssd`; bindings generated, `apps/ios/OuraCore.xcframework` built.
-- ✅ **Shared summary** — `build_summary()` extracted to `crates/oura-summary` behind a
-  `ModelRunner` trait; web (`oura-cli`, `PythonRunner`) and iOS (`NoModelRunner`) share it.
-- ✅ **SwiftUI Observatory UI** (`apps/ios/OuraApp/`) — renders the real shared summary
-  (digest, vitals + sparklines, sleep timing, device health) from a bundled `oura.db`.
-- ✅ **CoreBluetooth Transport** — `oura-link` btleplug feature-gated so auth/sync compile
-  for iOS; `BLETransport.swift` implements the ring link (type-checks).
-- ⏳ **Remaining (needs a ring / larger):** UniFFI async `Transport` callback + `sync()`
-  entry to drive `OuraClient` on device; on-device torch `.ptl` as a UniFFI `ModelRunner`
-  (sleep stages / CVA / activity); multi-screen nav once model data lands.
+## Status
 
-Build: `tools/export_mobile.py` (models) · `apps/ios/OuraApp/build_run.sh` (app on sim) ·
-`apps/ios/spike/build_libtorch_ios.sh` (on-device torch runtime).
+Built: the shared summary through `oura-core`, native BLE pairing and sync, the overview,
+sleep, activity and heart-rate reports, workout recording, Apple Health import/export, and
+home-server backup. Remaining differences from the web are listed under "Known gaps" in
+`docs/clients.md`.
+
+Build: `OuraApp/build_run.sh` (simulator) · [PERSONAL_BUILD.md](PERSONAL_BUILD.md) (your own
+iPhone) · [TESTFLIGHT.md](TESTFLIGHT.md).

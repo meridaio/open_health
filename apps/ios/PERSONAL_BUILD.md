@@ -1,6 +1,6 @@
-# Personal Model-Free iOS Build (Paid Apple Developer Account)
+# Personal iOS Build (Paid Apple Developer Account)
 
-This guide builds the **zero-cloud, model-free** iOS app from this fork onto your iPhone using Xcode and your paid Apple Developer account (1-year signing profile, nothing uploaded to App Store or TestFlight).
+This guide builds the **zero-cloud** iOS app from this fork onto your iPhone using Xcode and your paid Apple Developer account (1-year signing profile, nothing uploaded to App Store or TestFlight).
 
 ## Prerequisites (macOS)
 
@@ -29,6 +29,8 @@ PERSONAL_BUNDLE_ID=dev.yourname.openoura \
 ```
 
 *(Find your Team ID in Xcode → Settings → Accounts → Manage Certificates, or developer.apple.com → Membership. `generate-personal.sh` supplies safe defaults because XcodeGen supports `${VAR}` but not bash `${VAR:-default}` syntax.)*
+
+`project-personal.yml` includes the main `project.yml` and only changes the bundle ID, team and version.
 
 ## 3. Run Unit Tests (Simulator)
 

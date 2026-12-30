@@ -1,9 +1,9 @@
 //! Symptom signs — the "something is brewing" readout, without a model.
 //!
-//! The app already has one of these: `IllnessModel.swift` runs Oura's own
-//! `illness_detection` `.ptl` and emits NO / MINOR / MAJOR signs. It needs the model
-//! file, which means the torch build, which means most builds show nothing. This is the
-//! model-free version, over the same four biomarkers that model consumes:
+//! Oura's own `illness_detection` model (`tools/run_illness_model.py`, web dashboard
+//! only) emits NO / MINOR / MAJOR signs but needs the private model file. This is the
+//! model-free version, and the only one the iOS app shows, over the same four
+//! biomarkers that model consumes:
 //!
 //! | biomarker | direction that suggests something |
 //! |---|---|
@@ -86,7 +86,7 @@ fn robust_sd(values: &[f64], center: f64) -> Option<f64> {
 
 /// Judge `tonight` against `history` (previous nights, any order, newest-first or not).
 ///
-/// Returns the same JSON shape the torch `IllnessResult` uses, so the existing card
+/// Returns the same JSON shape the app's `IllnessResult` uses, so the existing card
 /// renders either source unchanged: `{available, status, trafficLight, score, decision,
 /// daysWithData, biomarkers[]}`.
 pub fn symptom_signs(tonight: NightBiomarkers, history: &[NightBiomarkers], date: &str) -> Value {
