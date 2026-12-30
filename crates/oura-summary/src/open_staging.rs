@@ -11,7 +11,7 @@
 //! | motion | `sleep_acm_period` (0x72) | one 30 s window ending at the event time |
 
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// `staging_source` of these hypnograms.
@@ -63,6 +63,9 @@ impl Streams {
             }
         }
         out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Duplicate or re-synced packets can repeat the same beat; drop identical timestamps
+        // so they neither inflate pulse coverage nor create zero-gap beat-to-beat diffs.
+        out.dedup_by(|b, a| (b.0 - a.0).abs() < 1e-3);
         out
     }
 
@@ -88,6 +91,8 @@ impl Streams {
 pub struct Cache {
     path: PathBuf,
     entries: HashMap<String, Value>,
+    /// Entries asked for since the cache was opened; `save` drops the rest.
+    used: HashSet<String>,
     dirty: bool,
 }
 
@@ -100,16 +105,28 @@ impl Cache {
             .and_then(|v| v["nights"].as_object().cloned())
             .map(|m| m.into_iter().collect())
             .unwrap_or_default();
-        Cache { path, entries, dirty: false }
+        Cache { path, entries, used: HashSet::new(), dirty: false }
     }
 
+    /// Call once every night has been staged: entries no night asked for belong to an
+    /// edited window or to a night that a later sync extended, and are dropped.
     /// Best effort: a read-only folder only costs the time to stage again.
-    pub fn save(&self) {
+    pub fn save(&mut self) {
+        let stored = self.entries.len();
+        let used = &self.used;
+        self.entries.retain(|k, _| used.contains(k));
+        self.dirty |= self.entries.len() != stored;
         if self.dirty {
+            static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let body = json!({ "model": oura_sleep::MODEL, "nights": self.entries }).to_string();
-            let tmp = self.path.with_extension("json.tmp");
+            let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp = self.path.with_extension(format!("json.{}.{seq}.tmp", std::process::id()));
             if std::fs::write(&tmp, body).is_ok() {
-                let _ = std::fs::rename(&tmp, &self.path);
+                if std::fs::rename(&tmp, &self.path).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            } else {
+                let _ = std::fs::remove_file(&tmp);
             }
         }
     }
@@ -118,13 +135,11 @@ impl Cache {
     pub fn stage(&mut self, streams: &Streams, start_ds: i64, end_ds: i64, captured_unix: i64, age: f64) -> Option<Value> {
         let night = streams.night(start_ds, end_ds, age);
         let key = format!("{start_ds}:{end_ds}:{captured_unix}:{:016x}", night.fingerprint());
+        self.used.insert(key.clone());
         if let Some(hit) = self.entries.get(&key) {
             return (!hit.is_null()).then(|| hit.clone());
         }
         let result = oura_sleep::stage(&night).map(|s| hypnogram(&s, start_ds, end_ds, captured_unix));
-        // an edited window or a later sync replaces the night's older entry
-        let prefix = format!("{start_ds}:");
-        self.entries.retain(|k, _| !k.starts_with(&prefix));
         self.entries.insert(key, result.clone().unwrap_or(Value::Null));
         self.dirty = true;
         result
@@ -201,6 +216,45 @@ mod tests {
         s.push("green_ibi_quality_event", 1100, &json!({ "ibi_ms": [900, 950, 980], "quality": [1, 0, 1] }));
         let beats = s.night(1000, 4000, 40.0).beats;
         assert_eq!(beats.iter().map(|b| b.1).collect::<Vec<_>>(), vec![900.0, 980.0]);
+    }
+
+    #[test]
+    fn duplicate_beat_packets_are_deduplicated() {
+        let packet = (1000 + 60, vec![1000.0, 950.0, 1050.0]);
+        let beats = Streams::beats(&[packet.clone(), packet], 1000);
+        assert_eq!(beats.len(), 3);
+        assert_eq!(beats.iter().map(|b| b.1).collect::<Vec<_>>(), vec![1000.0, 950.0, 1050.0]);
+    }
+
+    #[test]
+    fn cache_keeps_every_current_night_and_drops_superseded_ones() {
+        let dir = std::env::temp_dir().join(format!("oura-open-staging-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("night.db");
+        let _ = std::fs::remove_file(dir.join("open_sleep_cache.json"));
+        let streams = Streams::default();
+        // one summary build: open, stage every night, save; returns the stored windows
+        let build = |nights: &[(i64, i64, i64)]| -> Vec<String> {
+            let mut cache = Cache::open(&db);
+            for &(start, epochs, captured) in nights {
+                assert!(cache.stage(&streams, start, start + epochs * EPOCH_DS, captured, 40.0).is_none());
+            }
+            cache.save();
+            let mut keys: Vec<String> = Cache::open(&db).entries.into_keys().map(|k| k.rsplit_once(':').unwrap().0.to_string()).collect();
+            keys.sort();
+            keys
+        };
+
+        // two ring boots that share a relative start_ds do not evict each other
+        let (a, b) = ((1000, 5, 1_700_000_000), (1000, 5, 1_700_500_000));
+        assert_eq!(build(&[a, b]), ["1000:2500:1700000000", "1000:2500:1700500000"]);
+        // an edited window replaces only its own night
+        assert_eq!(build(&[(1000, 6, 1_700_000_000), b]), ["1000:2500:1700500000", "1000:2800:1700000000"]);
+        // a later sync that extends the night also moves its captured_unix
+        assert_eq!(build(&[(1000, 7, 1_700_003_600), b]), ["1000:2500:1700500000", "1000:3100:1700003600"]);
+        // a night that is gone is dropped even when nothing new was staged
+        assert_eq!(build(&[b]), ["1000:2500:1700500000"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

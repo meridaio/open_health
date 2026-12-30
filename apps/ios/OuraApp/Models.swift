@@ -67,11 +67,11 @@ struct NightRow: Codable, Identifiable {
     var staging_complete: Bool? = nil
     var captured_unix: Int64? = nil
     var hypnogram: [Int]? { stages_full ?? stages }
-    /// Stages for metrics: Oura's hypnograms verbatim, our signal estimate smoothed
-    /// (mirrors oura-summary's is_oura_staging / smooth_stages split).
+    /// Stages for metrics: final hypnograms (Oura or open_sleep) verbatim, our signal
+    /// estimate smoothed (mirrors oura-summary's is_final_staging / smooth_stages split).
     var analysisStages: [Int] {
         let st = hypnogram ?? []
-        return Sleep.isOuraStaging(staging_source) ? st : Sleep.smooth(st, 5)
+        return Sleep.isFinalStaging(staging_source) ? st : Sleep.smooth(st, 5)
     }
     var stagingComplete: Bool { staging_complete ?? (hypnogram?.allSatisfy { (1...4).contains($0) } ?? false) }
     var durationS: Double {
@@ -114,7 +114,7 @@ struct SleepScoreComponent: Codable, Identifiable {
         case "efficiency": return "efficiency"
         case "onset_latency": return "time to fall asleep"
         case "waso": return "awake during the night"
-        case "awakenings": return "awakenings"
+        case "awakenings": return "awakenings (>5 min)"
         case "architecture": return "stage balance"
         case "physiology": return "heart & HRV"
         default: return key
@@ -122,6 +122,10 @@ struct SleepScoreComponent: Codable, Identifiable {
     }
     var source: String? {
         if case .string(let text)? = detail?["source"] { return text }
+        return nil
+    }
+    var note: String? {
+        if case .string(let text)? = detail?["note"] { return text }
         return nil
     }
 }

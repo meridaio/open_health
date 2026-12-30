@@ -140,10 +140,14 @@ enum Sleep {
                               hrDeep: h[1], hrLight: h[2], hrRem: h[3])
     }
 
-    /// Hypnograms from Oura's own staging (NSSA or the ring) are shown verbatim.
+    /// Hypnograms from Oura's own staging (NSSA or the ring).
     /// Mirrors `oura-summary::is_oura_staging`.
-    /// So are the ones from our own stager, which already sees the whole night at once.
-    static func isOuraStaging(_ source: String?) -> Bool { source == "nssa" || source == "ring" || source == "open_sleep" }
+    static func isOuraStaging(_ source: String?) -> Bool { source == "nssa" || source == "ring" }
+
+    /// Hypnograms shown verbatim without extra smoothing: Oura's own staging and
+    /// our own stager (`open_sleep`), which already sees the whole night at once.
+    /// Mirrors `oura-summary::is_final_staging`.
+    static func isFinalStaging(_ source: String?) -> Bool { isOuraStaging(source) || source == "open_sleep" }
 
     /// Mode filter over a centered odd window — removes single-epoch flicker so cycle /
     /// awakening counts reflect real architecture, not 30 s noise.
@@ -697,8 +701,11 @@ struct SleepScoreCard: View {
                         }
                     }
                     .frame(height: 3)
-                    if expanded, let source = component.source {
-                        Text(source).font(Obs.mono(9)).foregroundStyle(Obs.muted)
+                    if expanded {
+                        let meta = [component.source, component.note].compactMap { $0 }.joined(separator: " · ")
+                        if !meta.isEmpty {
+                            Text(meta).font(Obs.mono(9)).foregroundStyle(Obs.muted)
+                        }
                     }
                 }
             }
@@ -1089,7 +1096,7 @@ struct SleepReport: View {
 
     var body: some View {
         if let n = s.night(forDay: day) {
-            let metrics = (n.hypnogram.flatMap { st in Sleep.metrics(Sleep.isOuraStaging(n.staging_source) ? st : Sleep.smooth(st, 5), inBedS: n.durationS) })
+            let metrics = (n.hypnogram.flatMap { st in Sleep.metrics(Sleep.isFinalStaging(n.staging_source) ? st : Sleep.smooth(st, 5), inBedS: n.durationS) })
             let asleepH = metrics.map { $0.asleepMin / 60 }
 
             // summary strip
