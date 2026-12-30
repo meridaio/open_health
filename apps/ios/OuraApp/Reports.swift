@@ -625,7 +625,7 @@ struct SleepScoreCard: View {
                     Text(component.grade ?? "–")
                         .font(Obs.prose(24, .semibold)).foregroundStyle(Obs.grade(component.grade))
                         .frame(width: 24)
-                    Text(component.label).font(Obs.prose(17)).foregroundStyle(Obs.ink)
+                    Text(Obs.sentence(component.label)).font(Obs.prose(17)).foregroundStyle(Obs.ink)
                     Spacer()
                     Text("\(Int(component.score))").font(Obs.mono(17, .semibold)).foregroundStyle(Obs.ink)
                 }
@@ -690,7 +690,7 @@ struct IllnessCard: View {
             HStack(alignment: .firstTextBaseline) {
                 ObsTag("symptom radar", icon: "waveform.path.ecg")
                 Spacer(minLength: 12)
-                Text(illness.date).font(Obs.mono(12)).foregroundStyle(Obs.ink2)
+                Text(DayText.short(illness.date)).font(Obs.mono(12)).foregroundStyle(Obs.ink2)
             }
             VStack(alignment: .leading, spacing: 8) {
                 Label(illness.available ? status : "Getting to know you",
@@ -931,7 +931,7 @@ struct DayReportView: View {
             }
         }
         .navigationTitle(DayText.short(day))
-        .navigationBarTitleDisplayMode(isRoot ? .large : .inline)
+        .toolbarTitleDisplayMode(isRoot ? .inlineLarge : .inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
             if isRoot {
@@ -1237,7 +1237,7 @@ struct SleepReport: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(label).font(Obs.prose(14)).foregroundStyle(Obs.ink2)
                 if let detail {
-                    Text(detail).font(Obs.mono(13)).foregroundStyle(Obs.muted)
+                    Text(Obs.sentence(detail)).font(Obs.mono(13)).foregroundStyle(Obs.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -1285,7 +1285,6 @@ struct ActivityReport: View {
     var body: some View {
         let st = s.activity_daily[day]
         let prof = s.activity_profile[day] ?? []
-        let steps = compactSteps(st?.steps)
 
         // A finished day is graded the morning after.
         if let graded = s.readiness.first(where: { $0.date == DayText.adding(1, to: day) })?.stat("activity"),
@@ -1296,10 +1295,10 @@ struct ActivityReport: View {
         }
 
         HStack(alignment: .top, spacing: 8) {
-            Readout(value: steps.value, caption: steps.unit)
+            Readout(value: st?.steps.map { Int($0.rounded()).formatted() } ?? "–", caption: "steps")
             Readout(value: st.map { "\(Int($0.active_kcal ?? 0))" } ?? "–", caption: "active kcal")
-            Readout(value: st.map { "\(Int($0.total_kcal ?? 0))" } ?? "–", caption: "total kcal")
-            if let d = st?.distance_m { Readout(value: String(format: "%.1f", units.distance(d)), caption: units.distanceUnit) }
+            Readout(value: st.map { Int($0.total_kcal ?? 0).formatted() } ?? "–", caption: "total kcal")
+            if let d = st?.distance_m { Readout(value: String(format: "%.1f", units.distance(d)), caption: units.isMetric ? "kilometers" : "miles") }
         }
         .obsCard()
 
@@ -1323,12 +1322,6 @@ struct ActivityReport: View {
         }
         .obsCard()
     }
-}
-
-private func compactSteps(_ steps: Double?) -> (value: String, unit: String) {
-    guard let steps else { return ("–", "steps") }
-    guard steps >= 1_000 else { return ("\(Int(steps.rounded()))", "steps") }
-    return (String(format: "%.1f", steps / 1_000), "k steps")
 }
 
 // MET-above-rest across the human waking day, rather than a calendar-day 00–24
@@ -1359,9 +1352,9 @@ private struct MetProfile: View {
     var body: some View {
         VStack(spacing: 7) {
             HStack {
-                Text(timeline.startCaption)
+                Text(Obs.sentence(timeline.startCaption))
                 Spacer()
-                Text(timeline.endCaption)
+                Text(Obs.sentence(timeline.endCaption))
             }
             .font(Obs.mono(11, .medium))
             .foregroundStyle(Obs.ink2)

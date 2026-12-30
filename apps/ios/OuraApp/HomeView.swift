@@ -16,7 +16,6 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                header.padding(.horizontal, 8)
                 if let error = s.error {
                     Text(error).font(Obs.prose(15)).foregroundStyle(Obs.ink2).padding(.horizontal, 8)
                 } else {
@@ -38,24 +37,19 @@ struct HomeView: View {
             }
             .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 32)
         }
-    }
-
-    private var header: some View {
-        HStack(spacing: 10) {
-            Text("Tracen").font(.largeTitle.bold()).foregroundStyle(Obs.ink)
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
+        .navigationTitle("Tracen")
+        .toolbarTitleDisplayMode(.inlineLarge)
+        .toolbar {
             // Only when there is something to say; the Ring tab has the rest.
             if ring.busy || batteryLow {
-                SyncIndicatorButton(ring: ring, batteryPct: s.device?.battery_pct, action: onRing)
+                ToolbarItem(placement: .topBarTrailing) {
+                    SyncIndicatorButton(ring: ring, batteryPct: s.device?.battery_pct, action: onRing)
+                }
             }
-            Button(action: onProfile) {
-                Image(systemName: "person")
-                    .font(.system(size: 16, weight: .medium)).foregroundStyle(Obs.ink)
-                    .frame(width: 30, height: 30)
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(action: onProfile) { Image(systemName: "person").foregroundStyle(Obs.ink) }
+                    .accessibilityLabel("Profile")
             }
-            .glassCircleButton()
-            .accessibilityLabel("Profile")
         }
     }
 

@@ -170,6 +170,7 @@ struct SyncView: View {
             .scrollDismissesKeyboard(.interactively)
             .background(Obs.canvas)
             .navigationTitle("Your ring")
+            .toolbarTitleDisplayMode(.inlineLarge)
             .alert("Reset local sync data?", isPresented: $confirmReset) {
                 Button("Cancel", role: .cancel) {}
                 Button("Reset local data", role: .destructive) {
@@ -671,7 +672,6 @@ struct SyncIndicatorButton: View {
             .padding(1.25)
             .frame(width: 28, height: 28)
         }
-        .glassCircleButton()
         .accessibilityLabel(ring.busy ? "Ring sync in progress" : "Your ring")
         .accessibilityValue(batteryPct.map { "Battery \($0) percent" } ?? "")
         .accessibilityHint("Opens sync, device details and diagnostics")
@@ -718,7 +718,7 @@ struct RootView: View {
         let args = CommandLine.arguments
         if args.contains("-openSync") { tab = .ring }
         if args.contains("-openSleep") { tab = .sleep }
-        if args.contains("-openRun") { showRunRecorder = true }
+        if args.contains("-openRun") { tab = .run }
         if args.contains("-openReadiness") { push(.readiness) }
         if args.contains("-openAllDays") { push(.allDays) }
         if let index = args.firstIndex(of: "-openDay"), index + 1 < args.count {
@@ -813,8 +813,6 @@ struct RootView: View {
                     }
                 }
             }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: AppRoute.self) { destinationView(for: $0) }
         }
     }

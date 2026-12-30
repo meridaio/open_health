@@ -154,16 +154,7 @@ struct ObsCard: ViewModifier {
 }
 
 extension View {
-    /// A round toolbar-style button: Liquid Glass on iOS 26, the bordered style before it.
-    @ViewBuilder func glassCircleButton() -> some View {
-        if #available(iOS 26.0, *) {
-            buttonStyle(.glass).buttonBorderShape(.circle)
-        } else {
-            buttonStyle(.bordered).buttonBorderShape(.circle)
-        }
-    }
-
-    /// A capsule button in the same material. `prominent` is the one main action.
+    /// A capsule button: Liquid Glass on iOS 26, the bordered style before it. `prominent` is the one main action.
     @ViewBuilder func glassButton(prominent: Bool = false) -> some View {
         if #available(iOS 26.0, *) {
             if prominent {
