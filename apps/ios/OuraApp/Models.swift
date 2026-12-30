@@ -305,6 +305,9 @@ struct Summary: Codable {
     var vitals = Vitals()
     var activity_profile: [String: [Double]] = [:]   // date → 96 × 15-min mean MET-above-rest
     var activity_daily: [String: DailyStat] = [:]     // date → steps / active-kcal / total-kcal
+    var activity: [ActivitySession] = []
+    var activity_dismissed: [ActivitySession] = []
+    var activity_names: [String] = []
     var profile: Profile?
     var fitness: Fitness?
     var sleepDebt: SleepDebtSummary?
@@ -312,6 +315,7 @@ struct Summary: Codable {
     var error: String?
     enum CodingKeys: String, CodingKey {
         case digest, device, nights, clock, vitals, activity_profile, activity_daily, profile, fitness, error
+        case activity, activity_dismissed, activity_names
         case symptoms
         case sleepDebt = "sleep_debt"
     }
@@ -329,6 +333,9 @@ struct Summary: Codable {
         vitals = (try? c.decodeIfPresent(Vitals.self, forKey: .vitals)) ?? Vitals()
         activity_profile = (try? c.decodeIfPresent([String: [Double]].self, forKey: .activity_profile)) ?? [:]
         activity_daily = (try? c.decodeIfPresent([String: DailyStat].self, forKey: .activity_daily)) ?? [:]
+        activity = (try? c.decodeIfPresent([ActivitySession].self, forKey: .activity)) ?? []
+        activity_dismissed = (try? c.decodeIfPresent([ActivitySession].self, forKey: .activity_dismissed)) ?? []
+        activity_names = (try? c.decodeIfPresent([String].self, forKey: .activity_names)) ?? []
         profile = try? c.decodeIfPresent(Profile.self, forKey: .profile)
         fitness = try? c.decodeIfPresent(Fitness.self, forKey: .fitness)
         sleepDebt = try? c.decodeIfPresent(SleepDebtSummary.self, forKey: .sleepDebt)

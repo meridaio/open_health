@@ -181,6 +181,7 @@ struct WorkoutsListView: View {
                         .onDelete { offsets in
                             for i in offsets {
                                 try? WorkoutStore.shared.delete(id: workouts[i].id)
+                                ActivityLabels.forget(workouts[i])
                             }
                             reload()
                         }
@@ -628,6 +629,7 @@ struct SwimLogSheet: View {
         )
         do {
             try WorkoutStore.shared.save(workout)
+            ActivityLabels.learn(from: workout)
             BackupManager.shared.triggerAutoBackupIfHome(reason: "swim logged")
             dismiss()
         } catch {

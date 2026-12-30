@@ -41,7 +41,7 @@ metric there once and both clients receive it in the JSON.
 | **Unified day (night + activity)** | `renderDay`, `dayCard` | `TodayCard` | `nights[]`, `activity*` | — |
 | **Full-page sleep report** (polysomnograph + clinical metrics + interpretation) | `openDayPage`→`sleepReport`, `polysomnograph`, `hypnoSvg` | `DayReportView`→`SleepReport`, `Polysomnograph` (Reports.swift) | `nights[].{stages_full,series,metrics}` | our own (`crates/oura-sleep`) |
 | **Sleep debt** (14-day card + cumulative debt / total sleep detail) | `renderSleepDebt`→`openSleepDebt` | `SleepDebtCard`→`SleepDebtDetail` | `sleep_debt`, grouped by wake date including naps | same as the sleep report |
-| **Full-page activity report** (24h MET profile + intensity metrics) | `openDayPage`→`activityReport`, `metProfileSvg` | `DayReportView`→`ActivityReport`, `MetProfile` (Reports.swift) | `activity_profile`, `activity_daily` (web also `activity`) | — (detected sessions are web-only) |
+| **Full-page activity report** (24h MET profile + intensity metrics) | `openDayPage`→`activityReport`, `metProfileSvg` | `DayReportView`→`ActivityReport`, `MetProfile` (Reports.swift) | `activity_profile`, `activity_daily`, `activity` | — |
 | **Sleep stages from our own model** (source, confidence, agreement with Oura) | `sleepSection` note | `NightRow.stagingNote` | `nights[].{staging_source,staging_confidence_pct,staging_reference}` | `crates/oura-sleep` (shared Rust, no runner) |
 | **Sleep score** with its parts | `sleepScoreCard` | `SleepScoreCard` | `nights[].sleep_score` | — |
 | Stage breakdown | `stageBar` | `StageBreakdown` | `nights[].{deep,light,rem,wake}_pct` | same as the sleep report |
@@ -49,7 +49,7 @@ metric there once and both clients receive it in the JSON.
 | **Cardiovascular age** | `renderCardio` | not on iOS | `cardio` | CVA |
 | **VO₂max estimate** | `renderCardio` | Fitness section | `fitness.vo2max` | — (Jackson, model-free) |
 | Movement ridge | `ridgeSvg` | `MovementRidge` | `activity_profile` | — (MET, model-free) |
-| **Detected activity sessions** | `openActDetail` (session) | not on iOS (it records its own workouts, below) | `activity` | AAD |
+| **Detected activities**, each of which the wearer can confirm, rename, move, reject or add | `activitySection` list, `openActDetail`, `saveActivityLabel` | `ActivityList`, `ActivityEditor` (ActivityLabels.swift) | `activity`, `activity_dismissed`, `activity_names` | our own (`crates/oura-activity`, shared Rust, no runner) |
 | **Symptom radar** | `renderIllness` | symptom radar section | `symptoms`; web prefers `illness` when present | Web: illness model · iOS: model-free |
 | Steps / active calories / **distance** | activity report stats | activity day stats | `activity_daily` (incl. `distance_m`) | — |
 | Previous days browser | `openDaysBrowser` → `openDayPage` | `AllDaysView` → `DayDetailView` | day keys | — |
@@ -98,6 +98,18 @@ a nap doesn't shadow the real sleep.
 iOS get the same `stages_full` with `staging_source: "open_sleep"`. Both show it verbatim: neither
 client smooths or refines it. Oura's stages, where present, only feed `staging_reference`.
 
+## Activities: one shared detector that learns from the wearer
+
+`oura-summary::activity` finds activities with our own model (`crates/oura-activity`, see
+[open-activity-detection.md](algorithms/open-activity-detection.md)) and gives both clients the same
+`activity[]`. What the wearer says an activity was goes to `activity_labels.json` next to the
+database, through one Rust function on both sides (`activity_labels::write`; web: `POST
+/api/activity-label`, iOS: `setActivityLabel`). Those answers are shown as given and are the examples
+the detector learns from. A client only draws the list and sends an edit; it never matches, names or
+hides detections itself. Oura's activity model, when the web has it, only fills `reference`.
+
+On iOS a recorded run or logged swim is stored as an answer too, and deleting it forgets the answer.
+
 ## Sleep metrics: two code paths, one algorithm — keep them in sync
 
 The clinical sleep metrics (onset/REM latency, WASO, awakenings, cycles, fragmentation) are
@@ -131,9 +143,11 @@ recovery — which is why Oura's own app has no per-night HRV trend either.
 
 ### Web-only, not on iOS
 
-- **Everything that needs one of Oura's ML models**: cardiovascular age, detected activity
-  sessions, the NSSA hypnogram and Oura's illness model. **Deliberately web-only**: the iOS app
+- **Everything that needs one of Oura's ML models**: cardiovascular age, Oura's names for
+  activities, the NSSA hypnogram and Oura's illness model. **Deliberately web-only**: the iOS app
   has no model runtime. It shows the shared hypnogram and the model-free symptom radar instead.
+- **Activities on the "Your day" card**: the web shows them as chips there; iOS lists them on the
+  activity report only.
 - **Signal-estimated hypnogram**: the web estimates stages for a night that nothing else staged.
 - **Advanced & debugging**: on-ring feature toggles (`/api/feature`) and the per-type
   event stream. Profile editing is native on iOS, including optional health

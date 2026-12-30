@@ -593,8 +593,12 @@ const actIcon = (label) => {
   return "act-default";
 };
 
-// session detail popover (opened from a day's session row)
-function openActDetail(s) {
+// One activity: what the ring recorded, and the wearer's say on what it was. Without a
+// session it adds one the detector missed. Mirror of iOS `ActivityLabels.swift`.
+function openActDetail(d, ymd, session = null) {
+  const adding = !session;
+  const s = session || { start: 12 * 60, end: "12:30" };
+  const told = s.status === "confirmed";
   let dlg = $("act-dialog");
   if (!dlg) {
     dlg = el("dialog", "dialog act-dialog");
@@ -602,32 +606,89 @@ function openActDetail(s) {
     document.body.append(dlg);
     dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
   }
-  const work = s.is_workout >= 0.5;
-  const conf = s.label_confidence != null ? Math.round(s.label_confidence * 100) + "%" : "—";
   const kv = (k, v) => `<div class="kv"><div class="k">${k}</div><div class="v">${v}</div></div>`;
   const top3 = (s.top3 || [])
     .map(([n, p]) => `<div class="t3"><span class="t3n">${cap(n)}</span><span class="t3bar"><i style="width:${Math.round(p * 100)}%"></i></span><span class="t3p">${Math.round(p * 100)}%</span></div>`)
     .join("");
+  const names = d.activity_names || [];
+  // one tap for the likely answers: the other guesses, then the wearer's usual names
+  const picks = [...new Set([...(s.top3 || []).map(([n]) => n), ...names])].filter((n) => n !== s.label).slice(0, 6);
   dlg.innerHTML =
     `<form method="dialog">
       <div class="ad-head">
-        <span class="ic" style="--i:url(/icons/${actIcon(s.label)}.svg)"></span>
-        <h3>${cap(s.label || "activity")}</h3>
-        ${work ? '<span class="ad-tag">workout</span>' : ""}
+        ${adding ? "" : `<span class="ic" style="--i:url(/icons/${actIcon(s.label)}.svg)"></span>`}
+        <h3>${adding ? "Add activity" : cap(s.label || "activity")}</h3>
+        ${told && !adding ? '<span class="ad-tag">confirmed</span>' : s.learned ? '<span class="ad-tag">learned from you</span>' : ""}
       </div>
-      <div class="ad-grid">
-        ${kv("Time", `${hhmm(s.start)}–${s.end}`)}
+      ${adding ? "" : `<div class="ad-grid">
         ${kv("Duration", `${s.duration_min} min`)}
         ${s.active_kcal != null ? kv("Active calories", `${Math.round(s.active_kcal).toLocaleString()} kcal`) : ""}
-        ${kv("Confidence", conf)}
-        ${kv("Workout", work ? "yes" : "no")}
+        ${s.avg_hr != null ? kv("Average heart rate", `${Math.round(s.avg_hr)} bpm`) : ""}
+        ${s.avg_met != null ? kv("Average effort", `${s.avg_met} MET`) : ""}
+      </div>`}
+      ${top3 ? `<p class="subhead">Best guesses</p><div class="t3list">${top3}</div>` : ""}
+      ${s.reference ? `<p class="ad-foot">Oura's model calls this ${esc(s.reference)}.</p>` : ""}
+      <p class="subhead">${adding ? "What did you do?" : told ? "Your answer" : "Is this right?"}</p>
+      <div class="ad-edit">
+        <label class="be-field ad-name"><span>Activity</span><input name="label" list="act-names" maxlength="40" autocomplete="off" required value="${esc(s.label || "")}"></label>
+        <datalist id="act-names">${names.map((n) => `<option value="${esc(n)}"></option>`).join("")}</datalist>
+        <div class="ad-picks">${picks.map((n) => `<button type="button" class="ad-pick" data-name="${esc(n)}">${esc(n)}</button>`).join("")}</div>
+        <div class="ad-times">
+          <label class="be-field"><span>Start</span><input type="time" name="start" required value="${hhmm(s.start)}"></label>
+          <label class="be-field"><span>End</span><input type="time" name="end" required value="${esc(s.end)}"></label>
+        </div>
       </div>
-      <p class="subhead">Model's guesses</p>
-      <div class="t3list">${top3 || '<div class="ad-muted">no alternates</div>'}</div>
-      <p class="ad-foot">Oura automatic_activity_detection — best guess from MET / motion / HR / temp.</p>
-      <div class="dialog-actions"><button class="btn-primary">Close</button></div>
+      <p class="ad-foot">Your answers teach the detector. It will use them the next time something looks alike.</p>
+      <div class="dialog-actions">
+        ${adding ? "" : told ? '<button type="button" class="be-reset ad-left" data-act="reset">Remove answer</button>' : '<button type="button" class="be-reset ad-left" data-act="none">Not an activity</button>'}
+        <button type="button" class="be-cancel" data-act="close">Cancel</button>
+        <button class="btn-primary">${adding ? "Add" : told ? "Save" : "Confirm"}</button>
+      </div>
     </form>`;
+  const form = dlg.querySelector("form"), field = (n) => form.elements.namedItem(n);
+  const was = { start_unix: s.start_unix, end_unix: s.end_unix };
+  const send = (edit, msg) => { dlg.close(); return saveActivityLabel(edit, msg, ymd); };
+  const relabel = () => {
+    if (adding || told) return;
+    const same = field("label").value.trim().toLowerCase() === s.label && field("start").value === hhmm(s.start) && field("end").value === s.end;
+    form.querySelector(".btn-primary").textContent = same ? "Confirm" : "Save";
+  };
+  form.addEventListener("input", relabel);
+  form.querySelectorAll(".ad-pick").forEach((b) => b.addEventListener("click", () => { field("label").value = b.dataset.name; relabel(); }));
+  form.querySelector('[data-act="close"]').addEventListener("click", () => dlg.close());
+  form.querySelector('[data-act="none"]')?.addEventListener("click", () => send({ ...was, label: "none" }, "Removed. The detector will remember this."));
+  form.querySelector('[data-act="reset"]')?.addEventListener("click", () => send({ ...was, reset: true }, "Your answer was removed."));
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const span = activitySpan(d, ymd, s, field("start").value, field("end").value);
+    send({ ...span, label: field("label").value, ...(adding ? {} : { replaces: [was.start_unix, was.end_unix] }) }, "Saved. The detector learns from this.");
+  });
   dlg.showModal();
+}
+
+// The edited clock times as unix seconds. An edge that was not touched keeps its seconds;
+// an end before the start is after midnight.
+function activitySpan(d, ymd, s, start, end) {
+  const { dayStart } = dayAxis(d, ymd);
+  let a = s.start_unix != null && start === hhmm(s.start) ? s.start_unix : dayStart + parseHM(start) * 60;
+  let b = s.end_unix != null && end === s.end ? s.end_unix : dayStart + parseHM(end) * 60;
+  if (b <= a) b += 86400;
+  return { start_unix: a, end_unix: b };
+}
+
+async function saveActivityLabel(edit, okMsg, ymd) {
+  try {
+    const res = await (await postDash("/api/activity-label", edit)).json();
+    if (!res.ok) return toast(res.error || "Could not save the activity.", "error");
+    toast(okMsg, "ok");
+    const fresh = await (await fetch(`/api/summary?tz=${browserTzOffset()}`)).json();
+    if (fresh.error) return;
+    CURRENT_TZ = fresh.tz || 0;
+    await load();
+    openDayPage(fresh, ymd, null, true);
+  } catch (_) {
+    toast("Couldn't reach the local server.", "error");
+  }
 }
 
 // ── full-page sleep & activity reports ─────────────────────────────────────
@@ -1267,7 +1328,10 @@ function movementSvg(prof, axis, w, h, nowSec = Date.now() / 1000) {
 function activitySection(d, ymd, axis, cursor) {
   const sec = el("section", "rpt-sec");
   sec.id = "sec-activity";
-  sec.append(secHead("Activity"));
+  const add = el("button", "bedtime-edit-btn", "Add activity");
+  add.type = "button";
+  add.addEventListener("click", () => openActDetail(d, ymd));
+  sec.append(secHead("Activity", add));
   const ds = (d.activity_daily || {})[ymd];
   const prof = (d.activity_profile || {})[ymd] || [];
   const strip = el("div", "stat-strip");
@@ -1302,10 +1366,10 @@ function activitySection(d, ymd, axis, cursor) {
     mc("Active", Math.round(activeMin) + " min") +
     mc("Lightly active", Math.round(lightMin) + " min") +
     mc("Peak intensity", peakMet.toFixed(1) + " MET") +
-    mc("Sessions", sessions.length);
+    mc("Activities", sessions.length);
   sec.append(mg);
 
-  sec.append(el("p", "subhead", "Sessions"));
+  sec.append(el("p", "subhead", "Activities"));
   if (sessions.length) {
     const list = el("div", "dd-sessions");
     sessions.forEach((sess) => {
@@ -1315,14 +1379,23 @@ function activitySection(d, ymd, axis, cursor) {
       ico.style.setProperty("--i", `url(/icons/${actIcon(sess.label)}.svg)`);
       const nm = el("span", "dd-s-name"); nm.textContent = sess.label || "activity";
       const meta = el("span", "dd-s-meta"); meta.textContent = `${sess.duration_min} min · ${hhmm(sess.start)}`;
+      if (sess.status === "confirmed") nm.append(el("span", "dd-s-ok", " ✓"));
       row.append(ico, nm, meta);
-      row.addEventListener("click", () => openActDetail(sess));
+      row.addEventListener("click", () => openActDetail(d, ymd, sess));
       list.append(row);
     });
     sec.append(list);
   } else {
-    sec.append(el("div", "ad-muted", "No sessions detected this day."));
+    sec.append(el("div", "ad-muted", "No activities detected this day."));
   }
+  (d.activity_dismissed || []).filter((s) => (s.start || "").startsWith(ymd)).forEach((s) => {
+    const line = el("div", "dd-dismissed", `<span>${esc(s.start.split(" ")[1])}–${esc(s.end)} marked as not an activity</span>`);
+    const undo = el("button", "be-cancel", "Undo");
+    undo.type = "button";
+    undo.addEventListener("click", () => saveActivityLabel({ start_unix: s.start_unix, end_unix: s.end_unix, reset: true }, "Restored.", ymd));
+    line.append(undo);
+    sec.append(line);
+  });
   return sec;
 }
 

@@ -6,6 +6,7 @@ members = [
     "crates/oura-summary",
     "crates/oura-dna",
     "crates/oura-sleep",
+    "crates/oura-activity",
     "crates/oura-backup-server",
 ]
 
@@ -14,6 +15,12 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/Th0rgal/open_health"
+
+# the bundled networks are too slow to test without optimisation
+[profile.dev.package.oura-sleep]
+opt-level = 3
+[profile.dev.package.oura-activity]
+opt-level = 3
 
 [profile.release]
 lto = true

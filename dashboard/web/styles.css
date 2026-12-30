@@ -883,6 +883,22 @@ body.page-open { overflow: hidden; }
 .t3bar i { display: block; height: 100%; background: color-mix(in oklab, var(--accent) 55%, transparent); border-radius: 999px; }
 .t3p { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 12px; color: var(--faint); text-align: right; }
 .ad-foot { font-size: 11px; color: var(--faint); line-height: 1.4; margin: 0 0 14px; }
+.ad-edit { display: grid; gap: 12px; margin-bottom: 14px; }
+.ad-name { display: grid; gap: 5px; }
+.ad-name input {
+  font: inherit; font-size: 14px; color: var(--text); width: 100%; box-sizing: border-box;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px;
+}
+.ad-picks { display: flex; flex-wrap: wrap; gap: 6px; }
+.ad-pick {
+  font: inherit; font-size: 12px; color: var(--muted); cursor: pointer; padding: 4px 10px;
+  background: transparent; border: 1px solid var(--line); border-radius: 999px;
+}
+.ad-pick:hover { color: var(--text); background: var(--hover-fill); }
+.ad-times { display: flex; gap: 18px; }
+.ad-left { margin-right: auto; }
+.dd-s-ok { color: var(--accent); }
+.dd-dismissed { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 8px; font-size: 12px; color: var(--faint); }
 .ad-muted { font-size: 12.5px; color: var(--faint); }
 
 /* ── advanced / debugging disclosure ────────────────────── */

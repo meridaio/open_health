@@ -525,4 +525,30 @@ final class PersonalFeaturesTests: XCTestCase {
         clock.refresh(at: target, schedule: false)
         XCTAssertEqual(clock.now, target)
     }
+
+    func testActivitiesDecodeAndAnswersReachTheSharedStore() throws {
+        let json = """
+        {"activity":[{"source":"open_activity","start_unix":1798392600,"end_unix":1798396380,"start":"2026-12-27 17:30",
+          "end":"18:33","duration_min":63,"label":"strength training","status":"detected","label_confidence":0.98,
+          "learned":false,"avg_hr":127.0,"max_hr":null,"avg_met":6.9,"active_kcal":465.0,"is_workout":1.0,
+          "top3":[["strength training",0.98]]}],
+         "activity_dismissed":[],"activity_names":["padel","walking"]}
+        """
+        let summary = try JSONDecoder().decode(Summary.self, from: Data(json.utf8))
+        let session = try XCTUnwrap(summary.activity.first)
+        XCTAssertEqual([session.day, session.startHM, session.title], ["2026-12-27", "17:30", "Strength training"])
+        XCTAssertFalse(session.isConfirmed)
+        XCTAssertEqual(summary.activity_names, ["padel", "walking"])
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("openoura-labels-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = dir.appendingPathComponent("oura.db").path
+        let stored = { try String(contentsOf: dir.appendingPathComponent("activity_labels.json"), encoding: .utf8) }
+        try ActivityLabels.save("Padel", from: session.startDate, to: session.endDate, replacing: session, dbPath: db)
+        XCTAssertTrue(try stored().contains("padel"))
+        try ActivityLabels.reset(start: session.start_unix, end: session.end_unix, dbPath: db)
+        XCTAssertFalse(try stored().contains("padel"))
+        XCTAssertThrowsError(try ActivityLabels.save("  ", from: session.startDate, to: session.endDate, dbPath: db))
+    }
 }

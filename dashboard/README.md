@@ -71,9 +71,13 @@ ours, and the other panels below are filled in:
   The ring can't measure these, so they live in an editable, gitignored
   `profile.json` next to `oura.db` and feed the cardiovascular-age model (the runners
   read it too). `--age/--sex/--height/--weight` only seed it on first run.
-- **Activity**: detected sessions (Oura's `automatic_activity_detection`) plotted on a
-  per-day actogram over a continuous MET "movement ridge"; tap a session for its time,
-  duration, model label, and **estimated active calories** (Σ(MET−1)·weight/60).
+- **Activity**: activities found by our own detector ([method and
+  accuracy](../docs/algorithms/open-activity-detection.md)) over a continuous MET "movement
+  ridge". Click one for its duration, pulse and **estimated active calories**
+  (Σ(MET−1)·weight/60), and to confirm it, give it another name, move its times or mark it as
+  not an activity. **Add activity** covers what it missed. The detector learns from every
+  answer. When Oura's `automatic_activity_detection` is installed, its name is shown for
+  comparison.
 - **Advanced & debugging** (collapsed, in the Device panel):
   - **Ring auth key — Export / Import.** *Export* shows the 16-byte key (copy, `.key`
     download, or QR) so you can move it to another device — e.g. set up the native iOS
@@ -97,6 +101,7 @@ actual state. It's best-effort — a failed read never fails the sync.
   baselines + deltas, per-day movement profile + active calories, the
   device/data-health panel, and the one-line digest. It serves the page plus a small
   JSON API: `GET /api/summary`, `GET/POST /api/profile`, `POST /api/sync`,
+  `POST /api/activity-label`,
   `POST /api/feature` (toggle a capability), and `GET/POST /api/ring-key`. Mutating
   endpoints require a same-origin `X-Oura-Dash` header (CSRF guard) and the server is
   loopback-only with a Host-header check.

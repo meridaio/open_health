@@ -33,6 +33,7 @@ struct DayExport: Encodable {
     struct ActivitySection: Encodable {
         var daily: DailyStat?
         var profile_met: [Double]        // 96 × 15-min mean MET above rest
+        var workouts: [ActivitySession]  // same key as the web export
         var timeline: Timeline
     }
     struct Timeline: Encodable {
@@ -81,6 +82,7 @@ struct DayExport: Encodable {
         case .activity:
             activity = ActivitySection(daily: s.activity_daily[day],
                                 profile_met: s.activity_profile[day] ?? [],
+                                workouts: s.activity.filter { $0.day == day },
                                 timeline: Timeline(s.wakingActivityTimeline(for: day)))
         }
     }

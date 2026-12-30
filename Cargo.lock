@@ -2377,6 +2377,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
+name = "oura-activity"
+version = "0.1.0"
+dependencies = [
+ "oura-sleep",
+ "serde_json",
+]
+
+[[package]]
 name = "oura-analysis"
 version = "0.1.0"
 source = "git+https://github.com/Th0rgal/open_oura?rev=ef5d6c3ac1b22e320a096dcfe4480fc10907ef6f#ef5d6c3ac1b22e320a096dcfe4480fc10907ef6f"
@@ -2524,6 +2532,7 @@ name = "oura-summary"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "oura-activity",
  "oura-analysis",
  "oura-protocol",
  "oura-sleep",

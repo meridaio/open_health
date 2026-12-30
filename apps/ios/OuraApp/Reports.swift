@@ -1372,6 +1372,8 @@ struct ActivityReport: View {
             Readout(value: "\(Int(lightMin)) min", caption: "lightly active")
             Readout(value: String(format: "%.1f MET", peak), caption: "peak intensity")
         }
+
+        ActivityList(s: s, day: day)
     }
 }
 

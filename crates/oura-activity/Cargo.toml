@@ -1,0 +1,13 @@
+[package]
+name = "oura-activity"
+description = "Open activity detection: a small network trained on public wrist recordings, run in plain Rust, that learns from the wearer's corrections"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+oura-sleep = { path = "../oura-sleep" }
+
+[dev-dependencies]
+serde_json = "1"

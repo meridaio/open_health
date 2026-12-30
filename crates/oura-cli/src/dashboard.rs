@@ -294,11 +294,12 @@ fn build_summary(db: &Path, tz: f64) -> Result<Value> {
 struct SummaryCache {
     db: PathBuf,
     tz: f64,
-    token: CacheToken, // (db, profile.json, feature_modes.json, bedtime_overrides.json) mtimes
+    token: CacheToken, // (db, profile.json, feature_modes.json, bedtime_overrides.json, activity_labels.json) mtimes
     value: Arc<Value>,
 }
 
 type CacheToken = (
+    Option<SystemTime>,
     Option<SystemTime>,
     Option<SystemTime>,
     Option<SystemTime>,
@@ -309,13 +310,14 @@ type CacheToken = (
 /// mtimes of every input the summary depends on plus the store decoder version — any
 /// change rebuilds it. Covers a sync (oura.db), a profile edit (profile.json), a
 /// feature toggle (feature_modes.json), a manual bedtime adjustment
-/// (bedtime_overrides.json), and historical decode migrations.
+/// (bedtime_overrides.json), a corrected activity (activity_labels.json), and historical decode migrations.
 fn summary_token(db: &Path) -> CacheToken {
     (
         mtime(db),
         mtime(&profile_path(db)),
         mtime(&feature_modes_path(db)),
         mtime(&bedtime_overrides_path(db)),
+        mtime(&oura_summary::activity_labels::path(db)),
         oura_store::storage::DECODER_VERSION,
     )
 }
@@ -571,6 +573,7 @@ async fn handle(
         ("POST", "/api/profile")
             | ("POST", "/api/research-marker")
             | ("POST", "/api/bedtime")
+            | ("POST", "/api/activity-label")
             | ("POST", "/api/sync")
             | ("POST", "/api/live-hr")
             | ("POST", "/api/feature")
@@ -870,6 +873,13 @@ async fn handle(
                     json_resp(&mut sock, &json!({ "ok": false, "error": e.to_string() })).await
                 }
             }
+        }
+        ("POST", "/api/activity-label") => {
+            let edit =
+                serde_json::from_str::<Value>(body.trim_end_matches('\0')).unwrap_or(Value::Null);
+            let reply = oura_summary::activity_labels::write(&db, &edit)
+                .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }));
+            json_resp(&mut sock, &reply).await
         }
         ("GET", "/api/ring-key") => match read_ring_key(key_file.as_deref()) {
             Ok(key) => json_resp(&mut sock, &json!({ "ok": true, "key": key })).await,
