@@ -1,5 +1,5 @@
 # The xcodegen spec for OuraApp: the one place that says what goes into the app.
-# CI, Xcode Cloud and the TestFlight workflow build it directly; project-personal.yml
+# CI and Xcode Cloud build it directly; project-personal.yml
 # includes it and only swaps the signing identity and version.
 #   1. ../build-xcframework.sh     # device + sim slices of OuraCore (Rust)
 #   2. xcodegen generate           # writes OuraApp.xcodeproj next to this file
