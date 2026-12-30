@@ -894,6 +894,8 @@ struct RootView: View {
             // with the current SQLite data without blanking the existing Today card.
             reloadWorkouts()
             requestAutomaticSync()
+            // Reopen an indoor run that was still going when iOS closed the app.
+            if RunRecorder.hasIndoorRunInProgress() { showRunRecorder = true }
         }
         .onReceive(NotificationCenter.default.publisher(for: WorkoutStore.didChangeNotification)) { _ in
             reloadWorkouts()

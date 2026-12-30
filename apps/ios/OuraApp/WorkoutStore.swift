@@ -81,6 +81,10 @@ struct PersonalWorkout: Identifiable, Codable, Hashable {
     var stroke: String?
     var notes: String?
     var createdUnix: Double
+    /// A treadmill run: no GPS route, and any distance was typed in by hand.
+    var indoor: Bool = false
+
+    var label: String { indoor && sport == .run ? "Indoor run" : sport.label }
 
     var startDate: Date { Date(timeIntervalSince1970: startUnix) }
     var endDate: Date { Date(timeIntervalSince1970: endUnix) }
@@ -258,7 +262,8 @@ final class WorkoutStore {
             laps INTEGER,
             stroke TEXT,
             notes TEXT,
-            created_unix REAL NOT NULL
+            created_unix REAL NOT NULL,
+            indoor INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_personal_workouts_start
             ON personal_workouts (start_unix DESC);
@@ -281,6 +286,21 @@ final class WorkoutStore {
             sqlite3_free(errMsg)
             throw StoreError.exec(msg)
         }
+        if !hasIndoorColumn(db),
+           sqlite3_exec(db, "ALTER TABLE personal_workouts ADD COLUMN indoor INTEGER NOT NULL DEFAULT 0;",
+                        nil, nil, nil) != SQLITE_OK {
+            throw StoreError.exec(String(cString: sqlite3_errmsg(db)))
+        }
+    }
+
+    /// Databases (and backups) written before indoor runs existed lack this column until
+    /// the next write migrates them.
+    private func hasIndoorColumn(_ db: OpaquePointer) -> Bool {
+        var stmt: OpaquePointer?
+        let sql = "SELECT 1 FROM pragma_table_info('personal_workouts') WHERE name = 'indoor';"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return false }
+        defer { sqlite3_finalize(stmt) }
+        return sqlite3_step(stmt) == SQLITE_ROW
     }
 
     /// Write a clean, single-file consistent copy of `workouts.db` via `VACUUM INTO`.
@@ -356,8 +376,8 @@ final class WorkoutStore {
             let sql = """
             INSERT OR REPLACE INTO personal_workouts
                 (id, sport, start_unix, end_unix, duration_s, distance_m, elevation_gain_m,
-                 pool_length_m, laps, stroke, notes, created_unix)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12);
+                 pool_length_m, laps, stroke, notes, created_unix, indoor)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13);
             """
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -377,6 +397,7 @@ final class WorkoutStore {
             bindOptionalText(stmt, 10, workout.stroke)
             bindOptionalText(stmt, 11, workout.notes)
             sqlite3_bind_double(stmt, 12, workout.createdUnix)
+            sqlite3_bind_int(stmt, 13, workout.indoor ? 1 : 0)
 
             guard sqlite3_step(stmt) == SQLITE_DONE else {
                 throw StoreError.exec(String(cString: sqlite3_errmsg(db)))
@@ -445,10 +466,12 @@ final class WorkoutStore {
         defer { sqlite3_close(db) }
         sqlite3_busy_timeout(db, 5000)
 
+        // This connection is read-only, so it can't migrate an older database itself.
+        let indoorColumn = hasIndoorColumn(db) ? "indoor" : "0"
         let whereClause = sport != nil ? "WHERE sport = ?1" : ""
         let sql = """
         SELECT id, sport, start_unix, end_unix, duration_s, distance_m, elevation_gain_m,
-               pool_length_m, laps, stroke, notes, created_unix
+               pool_length_m, laps, stroke, notes, created_unix, \(indoorColumn)
         FROM personal_workouts
         \(whereClause)
         ORDER BY start_unix DESC
@@ -476,7 +499,8 @@ final class WorkoutStore {
                 laps: readOptionalInt(stmt, 8),
                 stroke: readText(stmt, 9),
                 notes: readText(stmt, 10),
-                createdUnix: sqlite3_column_double(stmt, 11)
+                createdUnix: sqlite3_column_double(stmt, 11),
+                indoor: sqlite3_column_int(stmt, 12) != 0
             ))
         }
         return out

@@ -2,8 +2,9 @@ import SwiftUI
 import MapKit
 
 // Personal Run & Swim tracking UI, styled in Open Oura's Quiet Ink (Obs) palette.
-// Runs use live iPhone GPS + post-sync ring HR/MET overlay; swims are logged post-swim
-// (since only the Gen 4 ring goes in the water) and overlaid with ring vitals on sync.
+// Outdoor runs use live iPhone GPS and indoor runs just a timer, both with a post-sync
+// ring HR/MET overlay; swims are logged post-swim (since only the Gen 4 ring goes in
+// the water) and overlaid with ring vitals on sync.
 
 struct WorkoutsHomeSection: View {
     let workouts: [PersonalWorkout]
@@ -94,7 +95,7 @@ struct WorkoutListRow: View {
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(workout.sport.label)
+                    Text(workout.label)
                         .font(Obs.mono(13, .medium))
                         .foregroundStyle(Obs.ink)
                     if let dist = workout.formattedDistance(units: units) {
@@ -162,7 +163,7 @@ struct WorkoutsListView: View {
                         Text("No workouts recorded yet")
                             .font(Obs.serif(18))
                             .foregroundStyle(Obs.ink)
-                        Text("Start a GPS run or log a swim after stepping out of the pool.")
+                        Text("Record a run or log a swim after stepping out of the pool.")
                             .font(Obs.mono(12))
                             .foregroundStyle(Obs.muted)
                             .multilineTextAlignment(.center)
@@ -196,7 +197,7 @@ struct WorkoutsListView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button { showRunRecorder = true } label: {
-                        Label("Start GPS run", systemImage: "figure.run")
+                        Label("Start run", systemImage: "figure.run")
                     }
                     Button { showSwimSheet = true } label: {
                         Label("Log swim", systemImage: "figure.pool.swim")
@@ -220,7 +221,7 @@ struct WorkoutsListView: View {
     }
 }
 
-// MARK: - Live GPS Run Recorder
+// MARK: - Live Run Recorder
 
 struct RunRecorderView: View {
     @Environment(\.dismiss) private var dismiss
@@ -228,9 +229,14 @@ struct RunRecorderView: View {
     @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
     @State private var showFinishConfirm = false
     @State private var showDiscardConfirm = false
+    @State private var indoor = false
+    @State private var indoorDistance = ""
     @State private var runNotes = ""
     @State private var saveError: String?
     @State private var cameraPosition: MapCameraPosition = .userLocation(fallback: .automatic)
+
+    /// The picker's choice until a run starts, then what the recorder is recording.
+    private var isIndoor: Bool { recorder.state == .idle ? indoor : recorder.isIndoor }
 
     private func formatClock(_ sec: Double) -> String {
         let total = max(0, Int(sec.rounded()))
@@ -259,23 +265,35 @@ struct RunRecorderView: View {
             ZStack {
                 Obs.canvas.ignoresSafeArea()
                 VStack(spacing: 16) {
-                    Map(position: $cameraPosition) {
-                        UserAnnotation()
-                        if recorder.points.count >= 2 {
-                            MapPolyline(coordinates: recorder.points.map {
-                                CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon)
-                            })
-                            .stroke(Obs.good, lineWidth: 4)
+                    if recorder.state == .idle {
+                        Picker("Run type", selection: $indoor) {
+                            Text("Outdoor").tag(false)
+                            Text("Indoor").tag(true)
                         }
+                        .pickerStyle(.segmented)
                     }
-                    .frame(height: 230)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Obs.rule, lineWidth: 1)
-                    )
 
-                    if let err = recorder.locationError ?? saveError {
+                    if isIndoor {
+                        indoorCard
+                    } else {
+                        Map(position: $cameraPosition) {
+                            UserAnnotation()
+                            if recorder.points.count >= 2 {
+                                MapPolyline(coordinates: recorder.points.map {
+                                    CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon)
+                                })
+                                .stroke(Obs.good, lineWidth: 4)
+                            }
+                        }
+                        .frame(height: 230)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Obs.rule, lineWidth: 1)
+                        )
+                    }
+
+                    if let err = (isIndoor ? nil : recorder.locationError) ?? saveError {
                         Text(err)
                             .font(Obs.mono(11))
                             .foregroundStyle(Obs.alert)
@@ -289,26 +307,28 @@ struct RunRecorderView: View {
                         .monospacedDigit()
                         .padding(.top, 4)
 
-                    // Primary telemetry grid
-                    HStack(spacing: 16) {
-                        metricBox(
-                            label: "DISTANCE (\(units.distanceUnit.uppercased()))",
-                            value: String(format: "%.2f", units.distance(recorder.distanceMeters))
-                        )
-                        metricBox(
-                            label: "AVG PACE (/\(units.distanceUnit.uppercased()))",
-                            value: formatPace(recorder.avgPaceSecPerKm)
-                        )
-                    }
-                    HStack(spacing: 16) {
-                        metricBox(
-                            label: "CURRENT PACE",
-                            value: formatPace(recorder.currentPaceSecPerKm)
-                        )
-                        metricBox(
-                            label: "ELEV GAIN",
-                            value: units.formatElevation(recorder.elevationGainMeters)
-                        )
+                    if !isIndoor {
+                        // Primary telemetry grid
+                        HStack(spacing: 16) {
+                            metricBox(
+                                label: "DISTANCE (\(units.distanceUnit.uppercased()))",
+                                value: String(format: "%.2f", units.distance(recorder.distanceMeters))
+                            )
+                            metricBox(
+                                label: "AVG PACE (/\(units.distanceUnit.uppercased()))",
+                                value: formatPace(recorder.avgPaceSecPerKm)
+                            )
+                        }
+                        HStack(spacing: 16) {
+                            metricBox(
+                                label: "CURRENT PACE",
+                                value: formatPace(recorder.currentPaceSecPerKm)
+                            )
+                            metricBox(
+                                label: "ELEV GAIN",
+                                value: units.formatElevation(recorder.elevationGainMeters)
+                            )
+                        }
                     }
 
                     if !recorder.splits.isEmpty {
@@ -333,7 +353,7 @@ struct RunRecorderView: View {
                     switch recorder.state {
                     case .idle:
                         Button {
-                            recorder.start(splitMeters: units.metersPerDistanceUnit)
+                            recorder.start(splitMeters: units.metersPerDistanceUnit, indoor: indoor)
                         } label: {
                             Label("Start run", systemImage: "play.fill")
                                 .font(Obs.mono(16, .semibold))
@@ -354,7 +374,7 @@ struct RunRecorderView: View {
                             }
                             .buttonStyle(.plain)
 
-                            Button { showFinishConfirm = true } label: {
+                            Button { requestFinish() } label: {
                                 Label("Finish", systemImage: "stop.fill")
                                     .font(Obs.mono(15, .semibold))
                                     .frame(maxWidth: .infinity, minHeight: 52)
@@ -375,7 +395,7 @@ struct RunRecorderView: View {
                             }
                             .buttonStyle(.plain)
 
-                            Button { showFinishConfirm = true } label: {
+                            Button { requestFinish() } label: {
                                 Label("Finish", systemImage: "checkmark")
                                     .font(Obs.mono(15, .semibold))
                                     .frame(maxWidth: .infinity, minHeight: 52)
@@ -400,13 +420,25 @@ struct RunRecorderView: View {
                     .foregroundStyle(Obs.ink)
                 }
             }
-            .onAppear { recorder.requestPermission() }
+            .onAppear {
+                recorder.restoreIndoorRun()
+                if recorder.state != .idle { indoor = recorder.isIndoor }
+                if !isIndoor { recorder.requestPermission() }
+            }
             .alert("Save this run?", isPresented: $showFinishConfirm) {
-                TextField("Optional notes (shoes, route, feel)", text: $runNotes)
+                if isIndoor {
+                    TextField("Treadmill distance (\(units.distanceUnit))", text: $indoorDistance)
+                        .keyboardType(.decimalPad)
+                }
+                TextField(isIndoor ? "Optional notes (incline, shoes, feel)" : "Optional notes (shoes, route, feel)",
+                          text: $runNotes)
                 Button("Cancel", role: .cancel) {}
                 Button("Save run") {
                     do {
-                        _ = try recorder.finish(notes: runNotes)
+                        let distance = isIndoor
+                            ? try RunRecorder.indoorDistanceMeters(from: indoorDistance, units: units)
+                            : nil
+                        _ = try recorder.finish(notes: runNotes, indoorDistanceMeters: distance)
                         BackupManager.shared.triggerAutoBackupIfHome(reason: "run saved")
                         dismiss()
                     } catch {
@@ -414,7 +446,9 @@ struct RunRecorderView: View {
                     }
                 }
             } message: {
-                Text("Your route and splits will save to workouts.db (separate from ring sync resets and ring exports). Ring HR and METs will overlay once you sync.")
+                Text(isIndoor
+                     ? "Enter the distance your treadmill shows, or leave it blank to save time only. Ring HR and METs will overlay once you sync."
+                     : "Your route and splits will save to workouts.db (separate from ring sync resets and ring exports). Ring HR and METs will overlay once you sync.")
             }
             .alert("Discard active run?", isPresented: $showDiscardConfirm) {
                 Button("Keep running", role: .cancel) {}
@@ -424,6 +458,26 @@ struct RunRecorderView: View {
                 }
             }
         }
+    }
+
+    /// Stop an indoor run's clock right away, so typing the distance doesn't add time.
+    private func requestFinish() {
+        if recorder.isIndoor { recorder.pause() }
+        saveError = nil
+        showFinishConfirm = true
+    }
+
+    private var indoorCard: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "figure.run")
+                .font(.system(size: 28))
+                .foregroundStyle(Obs.ink2)
+            Text("Indoor run")
+                .font(Obs.serif(18))
+                .foregroundStyle(Obs.ink)
+        }
+        .frame(maxWidth: .infinity)
+        .obsCard()
     }
 
     private func metricBox(label: String, value: String) -> some View {
@@ -599,7 +653,7 @@ struct WorkoutDetailView: View {
                     Image(systemName: workout.sport.symbol)
                         .font(.system(size: 20))
                         .foregroundStyle(Obs.ink)
-                    Text(workout.sport.label)
+                    Text(workout.label)
                         .font(Obs.serif(26))
                         .foregroundStyle(Obs.ink)
                     Spacer()

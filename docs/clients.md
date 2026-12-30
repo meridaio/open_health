@@ -187,6 +187,8 @@ recovery — which is why Oura's own app has no per-night HRV trend either.
 
 ### iOS-only, not yet on web
 
+- **Personal runs and swims** (`RunRecorder`, `WorkoutStore`, `WorkoutsView`): GPS runs,
+  indoor runs (timed without GPS, with a typed treadmill distance) and logged swims.
 - **Metric / imperial units setting**: the iOS profile sheet has a global Units picker
   (`UnitSystem` in `Theme.swift`, stored under the `unitSystem` user default, defaulting to the device
   region). It converts distance, pace, run splits, elevation, open-water swims, skin

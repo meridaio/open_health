@@ -1,10 +1,5 @@
 # Xcode Cloud → auto TestFlight on merge
 
-> Alternative to the Mac-free GitHub Actions pipeline in `.github/workflows/testflight.yml`
-> (see `TESTFLIGHT.md`). Both archive the same `project.yml` target; use
-> GitHub Actions if you would rather manage one App Store Connect API key than an Xcode
-> Cloud workflow.
-
 A clean Xcode Cloud checkout has **none** of the gitignored build inputs
 (`OuraCore.xcframework`, `OuraApp.xcodeproj`), so `ci_scripts/ci_post_clone.sh` rebuilds the
 Rust xcframework and generates the project from `project.yml`. The app **syncs from a real

@@ -4,33 +4,7 @@ The simulator dev harness (`OuraApp/build_run.sh`) is for quick local runs. Test
 needs a **signed device archive**. Everything below the signing step is scaffolded;
 signing requires *your* Apple Developer account.
 
-## No Mac? Use the GitHub Actions workflow (recommended)
-
-`.github/workflows/testflight.yml` builds the signed device archive on a GitHub-hosted
-`macos-15` runner and uploads it to TestFlight — **no Mac, no Xcode, no certificate
-files**: signing is automatic and driven by an App Store Connect API key.
-
-1. Create an App Store Connect API key (App Store Connect → Users and Access →
-   Integrations → App Store Connect API → **+**), role **App Manager**, download the
-   `AuthKey_<KEY_ID>.p8` (downloadable **once**).
-2. Add three repository secrets (repo → Settings → Secrets and variables → Actions):
-   - `APPSTORE_CONNECT_KEY_ID` — the 10-character key id
-   - `APPSTORE_CONNECT_ISSUER_ID` — the issuer UUID shown above the key list
-   - `APPSTORE_CONNECT_PRIVATE_KEY` — the full `.p8` PEM contents (base64 of the file
-     also works; the workflow detects both)
-3. Make sure the app `md.thomas.openoura` exists in App Store Connect and that its App ID
-   has **HealthKit** enabled (`OuraApp.entitlements` requires it).
-4. Repo → **Actions → TestFlight → Run workflow**: set `marketing_version` (default
-   `0.1.3`), leave `build_number` empty to auto-assign `1000 + run number`, keep
-   `upload = true`. Set `upload = false` to only produce a signed `.ipa` artifact.
-   Set `unsigned_check = true` to validate the **device** build (archive without
-   signing, no Apple account or secrets needed) — useful to check that the
-   `ios-arm64` slice links before touching App Store Connect.
-
-The archived build uses `OuraApp/project.yml`: Rust `OuraCore.xcframework` + Swift app,
-without a bundled `oura.db`.
-
-Xcode Cloud (`.github`‑free, Apple-hosted) is the alternative; see `XCODE_CLOUD.md`.
+To have Apple build it for you instead, see `XCODE_CLOUD.md`.
 
 ## One-time
 - **Apple Developer Program** membership ($99/yr).
@@ -84,7 +58,6 @@ say whether a misdated night is a clock-anchoring problem or an analysis problem
 ## Still on you
 - **Signing**: Team ID + a distribution provisioning profile (only you can do this).
 - **Version bumps**: `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` in `project.yml`
-  (the TestFlight workflow overrides both per run, so a manual bump
-  is only needed for local archives).
+  before each upload.
 - **Data**: the archived app never contains `oura.db`; it syncs from your ring. Only the
   simulator script `build_run.sh` copies a local `oura.db` into the app.
