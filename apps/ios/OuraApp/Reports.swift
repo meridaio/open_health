@@ -232,27 +232,25 @@ enum Sleep {
 }
 
 // ── research-grade primitives ────────────────────────────────────────────────
-// A section rule: a hairline with a small all-caps mono label riding it.
+// The heading of a section or card.
 struct Rule: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
-        HStack(spacing: 10) {
-            Text(text.uppercased()).font(Obs.mono(10, .medium)).tracking(2).foregroundStyle(Obs.ink2)
-            Rectangle().fill(Obs.trace.opacity(0.5)).frame(height: 0.5)
-        }
+        Text(Obs.sentence(text)).font(Obs.prose(17, .semibold)).foregroundStyle(Obs.ink)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
-// A big mono datum with a tiny uppercase caption — the readout atom.
+// A big reading with a small caption — the readout atom.
 struct Readout: View {
     let value: String
     let caption: String
     var accent: Color = Obs.ink
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(value).font(Obs.mono(20, .medium)).foregroundStyle(accent).monospacedDigit()
-            Text(caption.uppercased()).font(Obs.mono(9)).tracking(1.2).foregroundStyle(Obs.ink2)
+            Text(value).font(Obs.mono(20, .semibold)).foregroundStyle(accent)
+            Text(Obs.sentence(caption)).font(Obs.prose(12)).foregroundStyle(Obs.muted)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -284,7 +282,7 @@ private struct ClampedXLayout: Layout {
 struct Polysomnograph: View {
     let night: NightRow
     @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
-    @GestureState private var cursorF: Double? = nil
+    @State private var cursorF: Double? = nil
     private let gutterW: CGFloat = 76
     private let hypH: CGFloat = 84
     private let laneH: CGFloat = 44
@@ -302,14 +300,16 @@ struct Polysomnograph: View {
 
     private var lanes: [Lane] {
         var out: [Lane] = []
-        // The official app's main chart: 5-minute blocks laid from the first staged epoch.
+        // 5-minute blocks laid from the first staged epoch. A signal-only estimate has no
+        // blocks, so it falls back to its smoothed 30 s stages.
         if let st5 = night.stages_5min, !st5.isEmpty, let s0 = night.start_unix, let e0 = night.end_unix, e0 > s0 {
             let t0 = night.stages_t0_unix ?? Double(s0)
             let span = Double(e0 - s0)
             let a = (t0 - Double(s0)) / span, b = (t0 + Double(st5.count) * 300 - Double(s0)) / span
-            out.append(Lane(label: night.staging_source == "open_sleep" ? "Hypnogram · 5 min" : "Hypnogram · 5 min (Oura app)", unit: "", signal: nil, stages: st5, stageSpan: [a, b]))
+            out.append(Lane(label: "Sleep stages", unit: "", signal: nil, stages: st5, stageSpan: [a, b]))
+        } else if night.hasHypnogram {
+            out.append(Lane(label: "Sleep stages", unit: "", signal: nil, stages: night.analysisStages))
         }
-        if let st = night.hypnogram, st.count > 1 { out.append(Lane(label: "Hypnogram", unit: "", signal: nil, stages: night.analysisStages)) }
         func sig(_ label: String, _ unit: String, _ v: [Double]?, _ color: Color,
                  _ dp: Int = 0, span: [Double]? = nil, times: [Double]? = nil,
                  rawTimed: [[Double]]? = nil) {
@@ -330,11 +330,11 @@ struct Polysomnograph: View {
         }
         let s = night.series
         let st = night.series_t
-        sig("Heart rate", "bpm", s?.hr, Obs.chart, rawTimed: st?.hr)
-        sig("HRV", "ms", s?.hrv, Obs.chart, rawTimed: st?.hrv)
-        sig("Blood O₂", "%", s?.spo2, Obs.chart, rawTimed: st?.spo2)
+        sig("Heart rate", "bpm", s?.hr, Obs.heart, rawTimed: st?.hr)
+        sig("HRV", "ms", s?.hrv, Obs.hrv, rawTimed: st?.hrv)
+        sig("Blood O₂", "%", s?.spo2, Obs.oxygen, rawTimed: st?.spo2)
         let toUnit = units.temperature
-        sig("Skin temp", units.temperatureUnit, s?.temp.map(toUnit), Obs.chart, 1, span: s?.temp_span,
+        sig("Skin temp", units.temperatureUnit, s?.temp.map(toUnit), Obs.temperature, 1, span: s?.temp_span,
             rawTimed: st?.temp.map { $0.count >= 2 ? [$0[0], toUnit($0[1])] : $0 })
         // Prefer timestamped motion (`series_t.motion`), falling back to `series.motion_time`.
         // Legacy exports lost motion timestamps; do not invent their positions.
@@ -359,7 +359,7 @@ struct Polysomnograph: View {
                 VStack(spacing: 0) {
                     ForEach(lanes.indices, id: \.self) { i in
                         laneRow(lanes[i], plotW: plotW)
-                        if i < lanes.count - 1 { Rectangle().fill(Obs.trace.opacity(0.25)).frame(height: 0.5) }
+                        if i < lanes.count - 1 { Rectangle().fill(Obs.rule).frame(height: 0.5) }
                     }
                     axisRow(win, plotW: plotW)
                 }
@@ -368,7 +368,7 @@ struct Polysomnograph: View {
                         .offset(x: gutterW + CGFloat(f) * plotW)
                         .allowsHitTesting(false)
                     ClampedXLayout(x: CGFloat(f) * plotW) {
-                        Text(clockAt(win, f)).font(Obs.mono(10, .medium)).foregroundStyle(Obs.paper)
+                        Text(clockAt(win, f)).font(Obs.mono(12, .medium)).foregroundStyle(Obs.paper)
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(Obs.ink, in: RoundedRectangle(cornerRadius: 4))
                     }
@@ -377,12 +377,12 @@ struct Polysomnograph: View {
                     .allowsHitTesting(false)
                 }
             }
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0)
-                .updating($cursorF) { g, state, _ in
+            .overlay {
+                ChartScrub(onMove: { x in
                     guard plotW > 0 else { return }
-                    state = Double(max(0, min(1, (g.location.x - gutterW) / plotW)))
-                })
+                    cursorF = Double(max(0, min(1, (x - gutterW) / plotW)))
+                }, onEnd: { cursorF = nil })
+            }
         }
         .frame(height: totalH)
     }
@@ -391,8 +391,8 @@ struct Polysomnograph: View {
         let h = lane.stages != nil ? hypH : laneH
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(lane.label).font(Obs.mono(10)).foregroundStyle(Obs.ink2)
-                Text(gutterValue(lane)).font(Obs.mono(12, .medium)).foregroundStyle(Obs.ink).monospacedDigit()
+                Text(lane.label).font(Obs.mono(12)).foregroundStyle(Obs.ink2)
+                Text(gutterValue(lane)).font(Obs.mono(12, .medium)).foregroundStyle(Obs.ink)
             }
             .frame(width: gutterW, alignment: .leading)
             Group {
@@ -443,7 +443,7 @@ struct Polysomnograph: View {
             GeometryReader { g in
                 ForEach(hourTicks(win), id: \.self) { t in
                     Text(String(format: "%02d", (t % 1440) / 60))
-                        .font(Obs.mono(9)).foregroundStyle(Obs.ink2)
+                        .font(Obs.mono(11)).foregroundStyle(Obs.ink2)
                         .position(x: CGFloat(Double(t - win.a) / Double(win.span)) * g.size.width, y: 8)
                 }
             }.frame(width: plotW, height: axisH)
@@ -453,7 +453,7 @@ struct Polysomnograph: View {
 }
 
 // stepped clinical hypnogram: y = stage level (Awake top → Deep bottom), colored runs.
-private struct HypnoCanvas: View {
+struct HypnoCanvas: View {
     let stages: [Int]
     /// When set, the stages are blocks spanning [span0, span1] of the night (edge mapping).
     var span: [Double]? = nil
@@ -471,7 +471,7 @@ private struct HypnoCanvas: View {
             for l in 0..<4 {
                 let y = yOf(CGFloat(l))
                 ctx.stroke(Path { $0.move(to: CGPoint(x: 0, y: y)); $0.addLine(to: CGPoint(x: size.width, y: y)) },
-                           with: .color(Obs.trace.opacity(0.25)), lineWidth: 0.5)
+                           with: .color(Obs.rule), lineWidth: 0.5)
             }
             var i = 0; var prev: CGFloat? = nil
             while i < n {
@@ -484,8 +484,8 @@ private struct HypnoCanvas: View {
                     ctx.stroke(Path { $0.move(to: CGPoint(x: x1, y: p)); $0.addLine(to: CGPoint(x: x1, y: y)) },
                                with: .color(Obs.trace.opacity(0.6)), lineWidth: 0.8)
                 }
-                ctx.stroke(Path { $0.move(to: CGPoint(x: x1, y: y)); $0.addLine(to: CGPoint(x: x2, y: y)) },
-                           with: .color(Obs.stage(code)), lineWidth: 2.2)
+                let bar = CGRect(x: x1, y: y - 3.5, width: max(2.5, x2 - x1), height: 7)
+                ctx.fill(Path(roundedRect: bar, cornerRadius: min(3.5, bar.width / 2)), with: .color(Obs.stage(code)))
                 prev = y; i = j
             }
         }
@@ -614,112 +614,31 @@ private func debtStateCopy(_ state: String) -> String {
     }
 }
 
-struct SleepDebtCard: View {
-    let debt: SleepDebtSummary
-    let action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    ObsTag("sleep debt", icon: "moon.zzz.fill")
-                    Spacer()
-                    Text("past \(debt.window_days) days").font(Obs.mono(10)).foregroundStyle(Obs.ink2)
-                    Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Obs.trace)
-                }
-                if debt.valid {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(debtDuration(debt.debt_min)).font(Obs.mono(26, .medium)).foregroundStyle(Obs.debt(debt.state))
-                        Text(debt.state).font(Obs.mono(11, .medium)).foregroundStyle(Obs.debt(debt.state)).textCase(.uppercase)
-                    }
-                    Text(debtStateCopy(debt.state)).font(Obs.prose(14)).foregroundStyle(Obs.ink2)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    Text("\(debt.valid_days) of 5 nights").font(Obs.mono(14, .medium)).foregroundStyle(Obs.ink2)
-                    Text("Needs 5 nights of sleep in the past 2 weeks.")
-                        .font(Obs.mono(11)).foregroundStyle(Obs.muted)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-// A readable summary first; personal ranges are available on demand.
-/// The literature-based sleep score, with its components opened up.
-///
-/// The number matters less than the breakdown: every component names the paper its
-/// thresholds came from, so a bad score can be argued with rather than believed.
+/// The parts of the sleep score, each with its own letter.
 struct SleepScoreCard: View {
     let score: SleepScore
-    var breathRate: Double? = nil
-    @State private var expanded = false
-
-    private var tint: Color {
-        switch score.score {
-        case 85...: return Obs.good
-        case 70..<85: return Obs.chart
-        default: return Obs.bad
-        }
-    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("\(Int(score.score))")
-                    .font(Obs.mono(38, .medium)).foregroundStyle(tint).monospacedDigit()
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("/ 100").font(Obs.mono(12)).foregroundStyle(Obs.ink2)
-                    Text(score.basis ?? "published norms")
-                        .font(Obs.mono(9)).foregroundStyle(Obs.muted)
-                }
-                Spacer()
-                if let breathRate {
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text(String(format: "%.1f", breathRate))
-                            .font(Obs.mono(15, .medium)).foregroundStyle(Obs.ink).monospacedDigit()
-                        Text("br/min").font(Obs.mono(9)).foregroundStyle(Obs.muted)
-                    }
-                }
-            }
-
+        VStack(spacing: 0) {
             ForEach(score.components) { component in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Text(component.label).font(Obs.mono(11)).foregroundStyle(Obs.ink2)
-                        Spacer()
-                        Text("\(Int(component.score))")
-                            .font(Obs.mono(11, .medium)).foregroundStyle(Obs.ink).monospacedDigit()
-                    }
-                    // bar width is the component score; opacity is how much it counted
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Rectangle().fill(Obs.rule).frame(height: 3)
-                            Rectangle()
-                                .fill(Obs.chart.opacity(0.35 + 0.65 * min(1, component.weight * 3)))
-                                .frame(width: geo.size.width * component.score / 100, height: 3)
-                        }
-                    }
-                    .frame(height: 3)
-                    if expanded {
-                        let meta = [component.source, component.note].compactMap { $0 }.joined(separator: " · ")
-                        if !meta.isEmpty {
-                            Text(meta).font(Obs.mono(9)).foregroundStyle(Obs.muted)
-                        }
-                    }
+                HStack(spacing: 14) {
+                    Text(component.grade ?? "–")
+                        .font(Obs.prose(24, .semibold)).foregroundStyle(Obs.grade(component.grade))
+                        .frame(width: 24)
+                    Text(Obs.sentence(component.label)).font(Obs.prose(17)).foregroundStyle(Obs.ink)
+                    Spacer()
+                    Text("\(Int(component.score))").font(Obs.mono(17, .semibold)).foregroundStyle(Obs.ink)
                 }
+                .padding(.vertical, 11)
+                .accessibilityElement(children: .combine)
+                if component.id != score.components.last?.id { Rectangle().fill(Obs.rule).frame(height: 1) }
             }
-
-            Button { expanded.toggle() } label: {
-                Text(expanded ? "hide sources" : "show sources")
-                    .font(Obs.mono(10)).foregroundStyle(Obs.ink2)
-            }
-            .buttonStyle(.plain)
         }
         .obsCard()
     }
 }
 
+/// A readable summary first; personal ranges are available on demand.
 struct IllnessCard: View {
     let illness: IllnessResult
     @State private var showDetails = false
@@ -771,7 +690,7 @@ struct IllnessCard: View {
             HStack(alignment: .firstTextBaseline) {
                 ObsTag("symptom radar", icon: "waveform.path.ecg")
                 Spacer(minLength: 12)
-                Text(illness.date).font(Obs.mono(10)).foregroundStyle(Obs.ink2)
+                Text(DayText.short(illness.date)).font(Obs.mono(12)).foregroundStyle(Obs.ink2)
             }
             VStack(alignment: .leading, spacing: 8) {
                 Label(illness.available ? status : "Getting to know you",
@@ -905,7 +824,7 @@ private struct SleepDebtChart: View {
                 for fraction in [0.25, 0.5, 0.75] {
                     var grid = Path(); let yy = size.height * CGFloat(1 - fraction)
                     grid.move(to: CGPoint(x: 0, y: yy)); grid.addLine(to: CGPoint(x: size.width, y: yy))
-                    context.stroke(grid, with: .color(Obs.trace.opacity(0.35)), lineWidth: 0.5)
+                    context.stroke(grid, with: .color(Obs.rule), lineWidth: 0.5)
                 }
                 if mode == .sleep {
                     var need = Path(); let yy = y(debt.need_h * 60)
@@ -922,13 +841,13 @@ private struct SleepDebtChart: View {
             }
             .frame(height: 180)
             HStack {
-                Text(debt.days.first.map { String($0.date.suffix(5)) } ?? "").font(Obs.mono(10)).foregroundStyle(Obs.ink2)
+                Text(debt.days.first.map { String($0.date.suffix(5)) } ?? "").font(Obs.mono(12)).foregroundStyle(Obs.ink2)
                 Spacer()
                 if mode == .sleep {
-                    HStack(spacing: 5) { Rectangle().fill(Obs.ink.opacity(0.45)).frame(width: 16, height: 1); Text("sleep need").font(Obs.mono(10)).foregroundStyle(Obs.ink2) }
+                    HStack(spacing: 5) { Rectangle().fill(Obs.ink.opacity(0.45)).frame(width: 16, height: 1); Text("sleep need").font(Obs.mono(12)).foregroundStyle(Obs.ink2) }
                 }
                 Spacer()
-                Text(debt.days.last.map { String($0.date.suffix(5)) } ?? "").font(Obs.mono(10)).foregroundStyle(Obs.ink2)
+                Text(debt.days.last.map { String($0.date.suffix(5)) } ?? "").font(Obs.mono(12)).foregroundStyle(Obs.ink2)
             }
         }
     }
@@ -960,7 +879,7 @@ struct SleepDebtDetail: View {
                 }.padding(24)
             }
         }
-        .navigationTitle("sleep debt")
+        .navigationTitle("Sleep debt")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
     }
@@ -983,6 +902,8 @@ struct DayReportView: View {
     let s: Summary
     let day: String
     @State var tab: Tab
+    /// The Sleep tab itself, rather than a day opened from somewhere else.
+    var isRoot = false
     @State private var exportMessages: [Tab: String] = [:]
     @State private var exportFile: URL?
     @State private var exportNote: String?
@@ -991,34 +912,36 @@ struct DayReportView: View {
     var body: some View {
         ZStack {
             Obs.canvas.ignoresSafeArea()
-            VStack(spacing: 0) {
-                Picker("Report", selection: $tab) {
-                    ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 10)
-                .overlay(alignment: .bottom) { Rectangle().fill(Obs.trace.opacity(0.3)).frame(height: 0.5) }
-
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 26) {
-                        if let note = exportMessages[tab] {
-                            Text(note)
-                                .font(.footnote).foregroundStyle(Obs.muted)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityAddTraits(.updatesFrequently)
-                        }
-                        if tab == .sleep { SleepReport(s: s, day: day) }
-                        else { ActivityReport(s: s, day: day) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Picker("Report", selection: $tab) {
+                        ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
-                    .padding(20).padding(.bottom, 60)
+                    .pickerStyle(.segmented)
+                    if let note = exportMessages[tab] {
+                        Text(note)
+                            .font(.footnote).foregroundStyle(Obs.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.updatesFrequently)
+                    }
+                    if tab == .sleep { SleepReport(s: s, day: day) }
+                    else { ActivityReport(s: s, day: day) }
                 }
+                .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 32)
             }
         }
-        .navigationTitle(day)
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(DayText.short(day))
+        .toolbarTitleDisplayMode(isRoot ? .inlineLarge : .inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
+            if isRoot {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink(value: AppRoute.allDays) {
+                        Image(systemName: "calendar").foregroundStyle(Obs.ink)
+                    }
+                    .accessibilityLabel("All days")
+                }
+            }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 exportMenu
             }
@@ -1099,72 +1022,86 @@ struct SleepReport: View {
             let metrics = (n.hypnogram.flatMap { st in Sleep.metrics(Sleep.isFinalStaging(n.staging_source) ? st : Sleep.smooth(st, 5), inBedS: n.durationS) })
             let asleepH = metrics.map { $0.asleepMin / 60 }
 
-            // summary strip
-            HStack(alignment: .top, spacing: 0) {
-                Readout(value: n.in_bed_h.map { String(format: "%.1f h", $0) } ?? "–", caption: "in bed")
-                Readout(value: asleepH.map { String(format: "%.1f h", $0) } ?? "–", caption: "asleep")
-                Readout(value: n.efficiency.map { "\(Int($0))%" } ?? "–", caption: "efficiency")
-                Button {
-                    bedtimeDate = Self.dateFromHM(n.start)
-                    wakeupDate = Self.dateFromHM(n.end)
-                    editingBedtime.toggle()
-                } label: {
-                    Readout(value: "\(n.start ?? "–")–\(n.end ?? "–")",
-                            caption: n.isBedtimeManual ? "bedtime · edited" : "bedtime · adjust",
-                            accent: editingBedtime ? Obs.chart : Obs.ink)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Adjust bedtime and wake-up time")
-            }
+            let slept = [asleepH.map { String(format: "%.1f h asleep", $0) },
+                         n.efficiency.map { "\(Int($0))% efficiency" }].compactMap { $0 }
+            GradeHero(grade: n.sleep_score?.grade, score: n.sleep_score?.score, title: "Sleep",
+                      detail: slept.isEmpty ? "No score for this night" : slept.joined(separator: ", "))
+                .padding(.horizontal, 8)
 
-            if editingBedtime {
-                bedtimeEditor(n)
-            }
-
-            if let score = n.sleep_score {
-                Rule("sleep score")
-                SleepScoreCard(score: score, breathRate: n.breath_rate)
-            }
-
-            if n.hasHypnogram {
-                if !n.stagingComplete && n.hasHypnogram {
-                    Text("Incomplete sleep analysis. Gaps mean no data, not awake time; sleep metrics are withheld.")
-                        .font(Obs.mono(11)).foregroundStyle(Obs.ink2)
-                }
-                Rule("Sleep stages & signals")
-                stageLegend
-                Polysomnograph(night: n)
-                if let note = n.stagingNote {
-                    Text(note).font(Obs.mono(10)).foregroundStyle(Obs.muted).fixedSize(horizontal: false, vertical: true)
-                }
-
-                Rule("Sleep stages")
-                StageBar(n: n)
-                HStack(spacing: 16) {
-                    ForEach([("Deep", n.deep_pct), ("Light", n.light_pct), ("REM", n.rem_pct), ("Awake", n.wake_pct)], id: \.0) { name, pct in
-                        Text(name).font(Obs.mono(11)).foregroundStyle(Obs.ink2)
-                            + Text(" \(Int(pct ?? 0))%").font(Obs.mono(11, .medium)).foregroundStyle(Obs.ink)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top, spacing: 12) {
+                    Button {
+                        bedtimeDate = Self.dateFromHM(n.start)
+                        wakeupDate = Self.dateFromHM(n.end)
+                        editingBedtime.toggle()
+                    } label: {
+                        Readout(value: "\(n.start ?? "–") to \(n.end ?? "–")",
+                                caption: n.isBedtimeManual ? "Edited, tap to change" : "Tap to adjust")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Adjust bedtime and wake-up time")
+                    Readout(value: n.in_bed_h.map { String(format: "%.1f h", $0) } ?? "–", caption: "in bed")
+                        .fixedSize()
+                    if let breath = n.breath_rate {
+                        Readout(value: String(format: "%.1f", breath), caption: "breaths a min").fixedSize()
                     }
                 }
-                if let m = metrics { clinicalGrid(m) }
+                if editingBedtime { bedtimeEditor(n) }
+            }
+            .obsCard()
 
-                let auto = Sleep.autonomic(night: n,
-                                           stages: n.analysisStages)
-                if auto.any {
-                    Rule("HR & HRV by stage")
-                    autonomicGrid(auto)
-                }
+            if let score = n.sleep_score { SleepScoreCard(score: score) }
 
-                Rule("Sleep summary")
-                if n.stagingComplete { interpretation(n, metrics) }
-            } else {
-                // the ring sent no staging for this night: signals only
-                if hasAnySeries(n) {
-                    Rule("overnight signals")
+            if n.hasHypnogram {
+                VStack(alignment: .leading, spacing: 14) {
+                    Rule("Stages and signals")
+                    if !n.stagingComplete {
+                        Text("Incomplete sleep analysis. Gaps mean no data, not awake time; sleep metrics are withheld.")
+                            .font(Obs.prose(14)).foregroundStyle(Obs.ink2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    stageLegend(n)
+                    StageBar(n: n)
                     Polysomnograph(night: n)
                 }
-                Text("Sleep analysis is not available for this night yet.")
-                    .font(Obs.mono(12)).foregroundStyle(Obs.ink2).fixedSize(horizontal: false, vertical: true)
+                .obsCard()
+
+                if let m = metrics {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Rule("Timing")
+                        clinicalGrid(m)
+                    }
+                    .obsCard()
+                }
+
+                let auto = Sleep.autonomic(night: n, stages: n.analysisStages)
+                if auto.any {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Rule("Heart by stage")
+                        autonomicGrid(auto)
+                    }
+                    .obsCard()
+                }
+
+                if n.stagingComplete {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Rule("Summary")
+                        interpretation(n, metrics)
+                    }
+                    .obsCard()
+                }
+            } else {
+                // the ring sent no staging for this night: signals only
+                VStack(alignment: .leading, spacing: 14) {
+                    if hasAnySeries(n) {
+                        Rule("Overnight signals")
+                        Polysomnograph(night: n)
+                    }
+                    Text("Sleep analysis is not available for this night yet.")
+                        .font(Obs.prose(14)).foregroundStyle(Obs.ink2).fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .obsCard()
             }
         } else {
             Text("No sleep recorded for this night.").font(Obs.mono(13)).foregroundStyle(Obs.ink2)
@@ -1176,12 +1113,12 @@ struct SleepReport: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 16) {
                 HStack(spacing: 6) {
-                    Text("BEDTIME").font(Obs.mono(9)).tracking(1.1).foregroundStyle(Obs.ink2)
+                    Text("Bedtime").font(Obs.prose(13)).foregroundStyle(Obs.ink2)
                     DatePicker("Bedtime", selection: $bedtimeDate, displayedComponents: .hourAndMinute)
                         .labelsHidden()
                 }
                 HStack(spacing: 6) {
-                    Text("WAKE-UP").font(Obs.mono(9)).tracking(1.1).foregroundStyle(Obs.ink2)
+                    Text("Wake-up").font(Obs.prose(13)).foregroundStyle(Obs.ink2)
                     DatePicker("Wake-up", selection: $wakeupDate, displayedComponents: .hourAndMinute)
                         .labelsHidden()
                 }
@@ -1195,13 +1132,9 @@ struct SleepReport: View {
                     editingBedtime = false
                     reloadSummary()
                 } label: {
-                    Text("apply")
-                        .font(Obs.mono(11, .medium))
-                        .foregroundStyle(Obs.paper)
-                        .padding(.horizontal, 12).padding(.vertical, 5)
-                        .background(Obs.ink, in: RoundedRectangle(cornerRadius: 4))
+                    Text("Apply").font(Obs.prose(15, .semibold)).foregroundStyle(Obs.paper)
                 }
-                .buttonStyle(.plain)
+                .glassButton(prominent: true)
 
                 if n.isBedtimeManual {
                     Button {
@@ -1209,37 +1142,36 @@ struct SleepReport: View {
                         editingBedtime = false
                         reloadSummary()
                     } label: {
-                        Text("reset\(n.raw_start.map { " (\($0)–\(n.raw_end ?? ""))" } ?? "")")
-                            .font(Obs.mono(11))
-                            .foregroundStyle(Obs.ink2)
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Obs.trace.opacity(0.6), lineWidth: 0.8))
+                        Text("Reset\(n.raw_start.map { " (\($0)–\(n.raw_end ?? ""))" } ?? "")")
+                            .font(Obs.prose(15)).foregroundStyle(Obs.ink)
                     }
-                    .buttonStyle(.plain)
+                    .glassButton()
                 }
 
                 Button {
                     editingBedtime = false
                 } label: {
-                    Text("cancel").font(Obs.mono(11)).foregroundStyle(Obs.muted)
+                    Text("Cancel").font(Obs.prose(15)).foregroundStyle(Obs.muted)
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(12)
-        .background(Obs.paper.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Obs.trace.opacity(0.45), lineWidth: 0.6))
     }
 
-    private var stageLegend: some View {
-        HStack(spacing: 16) {
-            ForEach([(1, "Deep"), (2, "Light"), (3, "REM"), (4, "Awake")], id: \.0) { code, name in
+    private func stageLegend(_ n: NightRow) -> some View {
+        HStack(spacing: 6) {
+            ForEach([(1, "Deep", n.deep_pct), (2, "Light", n.light_pct),
+                     (3, "REM", n.rem_pct), (4, "Awake", n.wake_pct)], id: \.0) { code, name, pct in
                 HStack(spacing: 5) {
-                    RoundedRectangle(cornerRadius: 2).fill(Obs.stage(code)).frame(width: 9, height: 9)
-                    Text(name).font(Obs.mono(11)).foregroundStyle(Obs.ink2)
+                    Circle().fill(Obs.stage(code)).frame(width: 8, height: 8)
+                    (Text(name).foregroundStyle(Obs.ink2)
+                     + Text(pct.map { " \(Int($0))%" } ?? "").fontWeight(.semibold).foregroundStyle(Obs.ink))
+                        .font(Obs.mono(13))
                 }
+                if code < 4 { Spacer(minLength: 0) }
             }
         }
+        .lineLimit(1).minimumScaleFactor(0.75)
     }
 
     private func hasAnySeries(_ n: NightRow) -> Bool {
@@ -1254,9 +1186,9 @@ struct SleepReport: View {
     @ViewBuilder private func clinicalGrid(_ m: SleepMetrics) -> some View {
         let mins = { (x: Double?) in x.map { "\(Int($0.rounded())) min" } ?? "–" }
         let cells: [(String, String)] = [
-            ("sleep onset", mins(m.solMin)),
-            ("rem latency", mins(m.remLatencyMin)),
-            ("awake · waso", mins(m.wasoMin)),
+            ("to fall asleep", mins(m.solMin)),
+            ("REM latency", mins(m.remLatencyMin)),
+            ("awake after onset", mins(m.wasoMin)),
             ("awakenings", "\(m.awakenings)"),
             ("sleep cycles", "\(m.cycles)"),
             ("fragmentation", String(format: "%.0f /h", m.fragIndex)),
@@ -1271,8 +1203,8 @@ struct SleepReport: View {
         let hrv = { (x: Double?) in x.map { "\(Int($0)) ms" } ?? "–" }
         let hr = { (x: Double?) in x.map { "\(Int($0)) bpm" } ?? "–" }
         let cells: [(String, String)] = [
-            ("hrv · deep", hrv(a.hrvDeep)), ("hrv · light", hrv(a.hrvLight)), ("hrv · rem", hrv(a.hrvRem)),
-            ("hr · deep", hr(a.hrDeep)), ("hr · light", hr(a.hrLight)), ("hr · rem", hr(a.hrRem)),
+            ("HRV, deep", hrv(a.hrvDeep)), ("HRV, light", hrv(a.hrvLight)), ("HRV, REM", hrv(a.hrvRem)),
+            ("HR, deep", hr(a.hrDeep)), ("HR, light", hr(a.hrLight)), ("HR, REM", hr(a.hrRem)),
         ]
         let cols = [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())]
         LazyVGrid(columns: cols, alignment: .leading, spacing: 18) {
@@ -1305,15 +1237,15 @@ struct SleepReport: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(label).font(Obs.prose(14)).foregroundStyle(Obs.ink2)
                 if let detail {
-                    Text(detail).font(Obs.mono(11)).foregroundStyle(Obs.muted)
+                    Text(Obs.sentence(detail)).font(Obs.mono(13)).foregroundStyle(Obs.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 12)
-            Text(value).font(Obs.mono(15, .medium)).foregroundStyle(tint).monospacedDigit()
+            Text(value).font(Obs.mono(15, .medium)).foregroundStyle(tint)
         }
         .padding(.vertical, 9)
-        .overlay(alignment: .bottom) { Rectangle().fill(Obs.trace.opacity(0.5)).frame(height: 0.5) }
+        .overlay(alignment: .bottom) { Rectangle().fill(Obs.rule).frame(height: 0.5) }
     }
 
     private struct Finding { let icon: String; let tint: Color; let label: String; let value: String; let detail: String? }
@@ -1337,6 +1269,11 @@ struct SleepReport: View {
                                value: "\(Int(m.wasoMin.rounded())) min",
                                detail: "\(n) awakening\(n == 1 ? "" : "s")"))
         }
+        // Different every night: how sure the stager was of the stages it chose.
+        if let confidence = n.staging_confidence_pct {
+            out.append(Finding(icon: "checkmark.seal", tint: Obs.ink, label: "Sleep stage confidence",
+                               value: "\(Int(confidence))%", detail: "average over the night"))
+        }
         return out
     }
 }
@@ -1348,19 +1285,30 @@ struct ActivityReport: View {
     var body: some View {
         let st = s.activity_daily[day]
         let prof = s.activity_profile[day] ?? []
-        let steps = compactSteps(st?.steps)
 
-        HStack(alignment: .top, spacing: 0) {
-            Readout(value: steps.value, caption: steps.unit)
+        // A finished day is graded the morning after.
+        if let graded = s.readiness.first(where: { $0.date == DayText.adding(1, to: day) })?.stat("activity"),
+           graded.score != nil {
+            GradeHero(grade: graded.grade, score: graded.score, title: "Activity",
+                      detail: "Steps and movement against your usual day")
+                .padding(.horizontal, 8)
+        }
+
+        HStack(alignment: .top, spacing: 8) {
+            Readout(value: st?.steps.map { Int($0.rounded()).formatted() } ?? "–", caption: "steps")
             Readout(value: st.map { "\(Int($0.active_kcal ?? 0))" } ?? "–", caption: "active kcal")
-            Readout(value: st.map { "\(Int($0.total_kcal ?? 0))" } ?? "–", caption: "total kcal")
-            if let d = st?.distance_m { Readout(value: String(format: "%.1f", units.distance(d)), caption: "distance · \(units.distanceUnit)") }
+            Readout(value: st.map { Int($0.total_kcal ?? 0).formatted() } ?? "–", caption: "total kcal")
+            if let d = st?.distance_m { Readout(value: String(format: "%.1f", units.distance(d)), caption: units.isMetric ? "kilometers" : "miles") }
         }
+        .obsCard()
 
-        Rule("movement across the day")
-        LiveClock { now in
-            MetProfile(timeline: s.wakingActivityTimeline(for: day, now: now))
+        VStack(alignment: .leading, spacing: 14) {
+            Rule("Movement across the day")
+            LiveClock { now in
+                MetProfile(timeline: s.wakingActivityTimeline(for: day, now: now))
+            }
         }
+        .obsCard()
 
         let bucketMin = prof.isEmpty ? 15.0 : 24.0 * 60.0 / Double(prof.count)
         let activeMin = Double(prof.filter { $0 >= 3 }.count) * bucketMin
@@ -1372,22 +1320,18 @@ struct ActivityReport: View {
             Readout(value: "\(Int(lightMin)) min", caption: "lightly active")
             Readout(value: String(format: "%.1f MET", peak), caption: "peak intensity")
         }
+        .obsCard()
 
         ActivityList(s: s, day: day)
+            .obsCard()
     }
-}
-
-private func compactSteps(_ steps: Double?) -> (value: String, unit: String) {
-    guard let steps else { return ("–", "steps") }
-    guard steps >= 1_000 else { return ("\(Int(steps.rounded()))", "steps") }
-    return (String(format: "%.1f", steps / 1_000), "k steps")
 }
 
 // MET-above-rest across the human waking day, rather than a calendar-day 00–24
 // window. The timeline can cross midnight and says when its bedtime is estimated.
 private struct MetProfile: View {
     let timeline: WakingActivityTimeline
-    @GestureState private var cursorF: Double? = nil
+    @State private var cursorF: Double? = nil
     private let chartH: CGFloat = 120
 
     private var ticks: [Double] {
@@ -1411,11 +1355,11 @@ private struct MetProfile: View {
     var body: some View {
         VStack(spacing: 7) {
             HStack {
-                Text(timeline.startCaption)
+                Text(Obs.sentence(timeline.startCaption))
                 Spacer()
-                Text(timeline.endCaption)
+                Text(Obs.sentence(timeline.endCaption))
             }
-            .font(Obs.mono(9, .medium))
+            .font(Obs.mono(11, .medium))
             .foregroundStyle(Obs.ink2)
 
             GeometryReader { geo in
@@ -1429,7 +1373,7 @@ private struct MetProfile: View {
                         for hour in ticks {
                             let x = x(hour)
                             ctx.stroke(Path { $0.move(to: CGPoint(x: x, y: 0)); $0.addLine(to: CGPoint(x: x, y: size.height)) },
-                                       with: .color(Obs.trace.opacity(0.2)), lineWidth: 0.5)
+                                       with: .color(Obs.rule), lineWidth: 0.5)
                         }
                         let clipX: CGFloat? = timeline.nowHour.map { max(0, x($0)) }
                         if timeline.points.count > 1, (clipX ?? 1) > 0 {
@@ -1462,7 +1406,7 @@ private struct MetProfile: View {
                             .allowsHitTesting(false)
                         ClampedXLayout(x: cursorX) {
                             Text(badgeText(for: reading))
-                                .font(Obs.mono(10, .medium))
+                                .font(Obs.mono(12, .medium))
                                 .monospacedDigit()
                                 .foregroundStyle(Obs.paper)
                                 .padding(.horizontal, 5)
@@ -1474,14 +1418,12 @@ private struct MetProfile: View {
                         .allowsHitTesting(false)
                     }
                 }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .updating($cursorF) { g, state, _ in
-                            guard plotW > 0 else { return }
-                            state = Double(max(0, min(1, g.location.x / plotW)))
-                        }
-                )
+                .overlay {
+                    ChartScrub(onMove: { x in
+                        guard plotW > 0 else { return }
+                        cursorF = Double(max(0, min(1, x / plotW)))
+                    }, onEnd: { cursorF = nil })
+                }
             }
             .frame(height: chartH)
             GeometryReader { g in
@@ -1489,7 +1431,7 @@ private struct MetProfile: View {
                 ForEach(ticks, id: \.self) { hour in
                     let rawX = g.size.width * CGFloat((hour - timeline.startHour) / span)
                     Text(String(format: "%02d", Int(hour) % 24))
-                        .font(Obs.mono(9)).foregroundStyle(Obs.ink2)
+                        .font(Obs.mono(11)).foregroundStyle(Obs.ink2)
                         .frame(width: 24)
                         .position(x: min(max(12, rawX), g.size.width - 12), y: 6)
                 }

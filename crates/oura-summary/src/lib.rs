@@ -17,6 +17,7 @@ pub mod activity;
 pub mod activity_labels;
 pub mod hourly_hr;
 pub mod open_staging;
+pub mod readiness;
 pub mod research_export;
 pub mod ring_time;
 pub mod sleep_score;
@@ -412,6 +413,18 @@ fn sleep_need_s(asleep_by_day: &std::collections::BTreeMap<i64, i32>, day: i64) 
     let mean = kept.iter().sum::<f64>() / kept.len() as f64;
     let need = mean.clamp(SLEEP_NEED_FLOOR_S, SLEEP_NEED_CEIL_S);
     ((need / SLEEP_NEED_ROUND_S).round() * SLEEP_NEED_ROUND_S) as i32
+}
+
+/// Cumulative sleep debt in minutes as it stood on `day`, by the same rules as
+/// [`sleep_debt_summary`]. `None` without enough valid days in the window.
+fn sleep_debt_on(asleep_by_day: &std::collections::BTreeMap<i64, i32>, day: i64) -> Option<f64> {
+    use oura_analysis::ported::sleep_debt::{sleep_debt, SleepDebtConfig};
+    let range = (day - (SLEEP_DEBT_DAYS - 1)..=day).rev();
+    let actual: Vec<i32> =
+        range.clone().map(|d| asleep_by_day.get(&d).copied().unwrap_or(0)).collect();
+    let need: Vec<i32> = range.map(|d| sleep_need_s(asleep_by_day, d)).collect();
+    let debt = sleep_debt(&actual, &need, &SleepDebtConfig::default());
+    debt.valid.then(|| debt.debt_s as f64 / 60.0)
 }
 
 /// Android's sleep-debt screen works on calendar days, not individual sleep sessions:
@@ -2356,6 +2369,7 @@ pub fn build_summary(
     let mut nights_json = Vec::new();
     let mut asleep_by_day: std::collections::BTreeMap<i64, i32> = Default::default();
     let mut incomplete_sleep_days = std::collections::BTreeSet::new();
+    let mut mornings: std::collections::BTreeMap<i64, readiness::Morning> = Default::default();
     // (wake date, biomarkers) per night, oldest first — the Symptom Radar input.
     let mut nightly_biomarkers: Vec<(String, symptoms::NightBiomarkers)> = Vec::new();
     // Causal personal baselines for the sleep score's physiology component: for each
@@ -2575,8 +2589,20 @@ pub fn build_summary(
         night_json["stages_t0_unix"] = json!(stages_t0_unix);
         night_json["staging_confidence_pct"] = hyp.map_or(Value::Null, |h| h["confidence_pct"].clone());
         night_json["staging_reference"] = hyp.map_or(Value::Null, |h| h["reference"].clone());
-        nights_json.push(night_json);
         if is_main_sleep {
+            // The longest sleep of a morning speaks for the day, as it does in both clients.
+            let wake_day = (end_unix as i64 + offset_seconds(tz)).div_euclid(86_400);
+            let in_bed_s = (nt.end_ds - nt.start_ds) as f64 / 10.0;
+            let entry = mornings.entry(wake_day).or_default();
+            if in_bed_s > entry.in_bed_s {
+                *entry = readiness::Morning {
+                    in_bed_s,
+                    sleep_score: night_json["sleep_score"]["score"].as_f64(),
+                    hrv_ms: raw_mean_hrv,
+                    lowest_hr: raw_lowest_hr,
+                    skin_temp: nightly_skin_temp(&nt.temp),
+                };
+            }
             if let Some(lowest) = raw_lowest_hr {
                 prior_main_rhr.push((end_unix, lowest));
             }
@@ -2584,6 +2610,7 @@ pub fn build_summary(
                 prior_main_hrv.push((end_unix, hrv_mean));
             }
         }
+        nights_json.push(night_json);
         if let Some(day) = wake_ymd.clone() {
             nightly_biomarkers.push((
                 day,
@@ -2631,6 +2658,7 @@ pub fn build_summary(
     let mut prof_cnt: std::collections::BTreeMap<String, [u32; 96]> = Default::default();
     let mut daily: std::collections::BTreeMap<String, (f64, f64)> = Default::default();
     let mut met_min: std::collections::BTreeMap<i64, f64> = Default::default();
+    let mut movement: std::collections::BTreeMap<i64, readiness::Movement> = Default::default();
     let weight = demo.weight_kg;
     // Resting daily expenditure via ecore's Schofield BMR (by age band + sex), instead
     // of the old flat `weight × 24` approximation. Added to active kcal for total kcal.
@@ -2674,6 +2702,16 @@ pub fn build_summary(
                     let e = daily.entry(key).or_insert((0.0, 0.0));
                     e.0 += (mv - 1.0).max(0.0) * weight / 60.0;
                     e.1 += step_rate;
+                    let moved = movement.entry(day_idx).or_default();
+                    // Off the finger the ring reports next to nothing, well under lying still.
+                    moved.worn_min += u32::from(mv >= 0.5);
+                    moved.active_kcal += (mv - 1.0).max(0.0) * weight / 60.0;
+                    moved.steps += step_rate;
+                    moved.active_min += match mv {
+                        m if m >= 6.0 => 2.0,
+                        m if m >= 3.0 => 1.0,
+                        _ => 0.0,
+                    };
                     *met_min.entry((local / 60.0).floor() as i64).or_insert(0.0) +=
                         (mv - 1.0).max(0.0);
                 }
@@ -2742,6 +2780,14 @@ pub fn build_summary(
         })
         .collect::<serde_json::Map<_, _>>()
         .into();
+
+    let readiness = readiness::days(&readiness::Inputs {
+        mornings: &mornings,
+        movement: &movement,
+        debt_min: &|day| sleep_debt_on(&asleep_by_day, day),
+        age: demo.age,
+        female: demo.sex == 'F',
+    });
 
     let hrv_by_night: Vec<Option<f64>> = nights.iter().map(|n| mean(&n.rmssd)).collect();
     let rhr_by_night: Vec<Option<f64>> = nights
@@ -3006,6 +3052,8 @@ pub fn build_summary(
         "profile": demo.to_json(),
         "nights": nights_json,
         "sleep_debt": sleep_debt,
+        // Graded stats per morning, oldest first. See `readiness`.
+        "readiness": readiness,
         // Model-free Symptom Radar: the same four biomarkers the torch illness model
         // eats, judged against the wearer's own baseline. Same JSON shape as
         // IllnessResult so one card renders either source.
@@ -3679,6 +3727,70 @@ mod tests {
         assert_eq!(undated[0]["reason"], "accelerated_counter");
         assert_eq!(undated[0]["recoverable"], false);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_week_of_wear_grades_every_stat() {
+        let dir = std::env::temp_dir().join(format!("oura-sum-readiness-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("ring.db");
+        let _ = std::fs::remove_file(&db);
+        drop(Store::open(&db).unwrap());
+        const DAYS: i64 = 8;
+        let (hour, day) = (36_000_i64, 864_000_i64); // deciseconds
+        let midnight = 1_785_024_000_i64; // 2026-07-26 00:00 UTC
+        let cap = midnight + DAYS * 86_400;
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("BEGIN").unwrap();
+        let mut n = 0_i64;
+        let mut add = |tag: i64, name: &str, ds: i64, decoded: Value| {
+            n += 1;
+            conn.execute(
+                "INSERT INTO events (serial, tag, name, ring_timestamp, body, decoded_json, captured_unix)
+                 VALUES ('S1', ?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![tag, name, ds, n.to_le_bytes().to_vec(), decoded.to_string(), cap],
+            )
+            .unwrap();
+        };
+        add(0x42, "time_sync", 0, json!({ "unix_time": midnight }));
+        let mut events: Vec<(i64, i64, &str, Value)> = Vec::new();
+        for d in 0..DAYS {
+            // asleep 00:00 to 07:30, then a day with an hour of walking
+            let (start, end) = (d * day + 600, d * day + 15 * hour / 2);
+            for (i, ds) in (start + 3000..=end).step_by(3000).enumerate() {
+                let hr = 52 + (i as i64 % 5) + d % 2;
+                events.push((ds, 0x5d, "hrv_event", json!({ "hr_bpm": [hr], "rmssd_ms": [48 + d % 3 * 2], "interval_min": 5 })));
+            }
+            // staged by the ring, which is quicker here than our own model
+            let phases: Vec<&str> = (0..(end - start) / 300)
+                .map(|i| ["light", "deep", "light", "rem"][(i / 40 % 4) as usize])
+                .collect();
+            events.push((end, 0x5a, "sleep_phase_data", json!({ "header": 0, "phases": phases })));
+            events.push((end, 0x76, "bedtime_period", json!({ "bedtime_start_ds": start, "bedtime_end_ds": end })));
+            for h in 0..24 {
+                let met = if h == 12 { 3.5 } else { 1.2 };
+                events.push((d * day + h * hour, 0x50, "activity_information", json!({ "met": vec![met; 60] })));
+            }
+        }
+        // The ring counts up; a step back would read as a reboot.
+        events.sort_by_key(|e| e.0);
+        for (ds, tag, name, decoded) in events {
+            add(tag, name, ds, decoded);
+        }
+        conn.execute_batch("COMMIT").unwrap();
+        drop(conn);
+
+        let summary = build_summary(&db, 0.0, &NoModelRunner).unwrap();
+        let mornings = summary["readiness"].as_array().unwrap();
+        assert_eq!(mornings.len(), DAYS as usize, "{mornings:?}");
+        let last = mornings.last().unwrap();
+        assert_eq!(last["date"], "2026-08-02");
+        for key in ["sleep", "rest", "recovery", "activity", "fitness"] {
+            let stat = last["stats"].as_array().unwrap().iter().find(|s| s["key"] == key).unwrap();
+            assert!(stat["score"].is_number() && stat["grade"].is_string(), "{key}: {last}");
+        }
+        assert!(last["score"].is_number(), "{last}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

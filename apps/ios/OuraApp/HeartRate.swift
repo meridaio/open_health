@@ -143,22 +143,22 @@ struct HourlyHeartRateSection: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text("\(Int(bar.low.rounded()))–\(Int(bar.high.rounded()))")
-                        .font(Obs.mono(30, .medium)).foregroundStyle(Obs.ink).monospacedDigit()
+                        .font(Obs.mono(30, .medium)).foregroundStyle(Obs.ink)
                     Text("bpm").font(Obs.mono(13)).foregroundStyle(Obs.ink2)
                 }
                 Text("\(Self.dayLabel(bar)) · \(String(format: "%02d:00", bar.hour)) · median \(Int(bar.median.rounded())) · range \(Int(bar.min.rounded()))–\(Int(bar.max.rounded())) · \(bar.count) beats")
-                    .font(Obs.mono(10)).foregroundStyle(Obs.muted)
+                    .font(Obs.mono(12)).foregroundStyle(Obs.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
         } else if let latest = result.latest {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text("\(Int(latest.bpm.rounded()))")
-                        .font(Obs.mono(30, .medium)).foregroundStyle(Obs.ink).monospacedDigit()
+                        .font(Obs.mono(30, .medium)).foregroundStyle(Obs.ink)
                     Text("bpm").font(Obs.mono(13)).foregroundStyle(Obs.ink2)
-                    Text("latest").font(Obs.mono(10)).foregroundStyle(Obs.muted)
+                    Text("latest").font(Obs.mono(12)).foregroundStyle(Obs.muted)
                 }
-                Text(Self.stamp(latest.unix)).font(Obs.mono(10)).foregroundStyle(Obs.muted)
+                Text(Self.stamp(latest.unix)).font(Obs.mono(12)).foregroundStyle(Obs.muted)
             }
         }
     }
@@ -167,14 +167,14 @@ struct HourlyHeartRateSection: View {
         HStack {
             if let first = visible.first {
                 Text(Self.dayLabel(first) + " " + String(format: "%02d:00", first.hour))
-                    .font(Obs.mono(9)).foregroundStyle(Obs.ink2)
+                    .font(Obs.mono(11)).foregroundStyle(Obs.ink2)
             }
             Spacer()
-            Text("touch a bar for that hour").font(Obs.mono(9)).foregroundStyle(Obs.muted)
+            Text("touch a bar for that hour").font(Obs.mono(11)).foregroundStyle(Obs.muted)
             Spacer()
             if let last = visible.last {
                 Text(Self.dayLabel(last) + " " + String(format: "%02d:00", last.hour))
-                    .font(Obs.mono(9)).foregroundStyle(Obs.ink2)
+                    .font(Obs.mono(11)).foregroundStyle(Obs.ink2)
             }
         }
     }
@@ -236,11 +236,11 @@ private struct HourlyRangeChart: View {
 
         HStack(alignment: .top, spacing: 8) {
             VStack(alignment: .trailing, spacing: 0) {
-                Text("\(Int(domainHi.rounded()))").font(Obs.mono(9)).foregroundStyle(Obs.muted)
+                Text("\(Int(domainHi.rounded()))").font(Obs.mono(11)).foregroundStyle(Obs.muted)
                 Spacer()
-                Text("\(Int(((domainLo + domainHi) / 2).rounded()))").font(Obs.mono(9)).foregroundStyle(Obs.muted)
+                Text("\(Int(((domainLo + domainHi) / 2).rounded()))").font(Obs.mono(11)).foregroundStyle(Obs.muted)
                 Spacer()
-                Text("\(Int(domainLo.rounded()))").font(Obs.mono(9)).foregroundStyle(Obs.muted)
+                Text("\(Int(domainLo.rounded()))").font(Obs.mono(11)).foregroundStyle(Obs.muted)
             }
             .frame(width: 30)
 
@@ -256,7 +256,7 @@ private struct HourlyRangeChart: View {
                         let gy = size.height * CGFloat(fraction)
                         grid.move(to: CGPoint(x: 0, y: gy))
                         grid.addLine(to: CGPoint(x: size.width, y: gy))
-                        ctx.stroke(grid, with: .color(Obs.trace.opacity(0.4)), lineWidth: 0.5)
+                        ctx.stroke(grid, with: .color(Obs.rule), lineWidth: 0.5)
                     }
                     // midnight rules, so a multi-day window reads as days
                     for (i, start) in slots.enumerated() where Int(start.rounded()) % 86_400 == midnightOffset {
@@ -289,15 +289,13 @@ private struct HourlyRangeChart: View {
                         ctx.stroke(tick, with: .color(tint), lineWidth: isSelected ? 2 : 1.4)
                     }
                 }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { g in
-                            let i = Int(g.location.x / max(slotWidth, 0.001))
-                            guard slots.indices.contains(i) else { return }
-                            selected = byHour[slots[i]]
-                        }
-                )
+                .overlay {
+                    ChartScrub(onMove: { x in
+                        let i = Int(x / max(slotWidth, 0.001))
+                        guard slots.indices.contains(i) else { return }
+                        selected = byHour[slots[i]]
+                    }, tapSelects: true)
+                }
                 .accessibilityLabel("Hourly heart rate band, \(bars.count) hours with data")
             }
         }

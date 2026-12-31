@@ -1,53 +1,82 @@
 import SwiftUI
 import UIKit
 
-// thomas.md Quiet Ink: warm paper, serif titles, sans UI, mono numbers.
-// Color is semantic, not decorative: gray when nothing is going on, green when
-// something is genuinely good, orange/red when there is a problem.
+// Tracen's look: a plain day or night sky behind translucent panels, system type, and
+// native Liquid Glass for the controls. The light values are the day palette and the dark
+// ones the night palette; `Sky` decides which is showing, not the phone's dark mode.
+// Color is semantic, not decorative: letter grades, sleep stages, vitals and real problems.
 
 enum Obs {
-    private static func adaptive(light: UInt32, dark: UInt32) -> Color {
+    private static func color(_ hex: UInt32, _ alpha: Double) -> UIColor {
+        UIColor(
+            red: CGFloat((hex >> 16) & 0xff) / 255,
+            green: CGFloat((hex >> 8) & 0xff) / 255,
+            blue: CGFloat(hex & 0xff) / 255,
+            alpha: alpha)
+    }
+    private static func adaptive(light: UInt32, dark: UInt32,
+                                 lightAlpha: Double = 1, darkAlpha: Double = 1) -> Color {
         Color(uiColor: UIColor { trait in
-            let hex = trait.userInterfaceStyle == .dark ? dark : light
-            return UIColor(
-                red: CGFloat((hex >> 16) & 0xff) / 255,
-                green: CGFloat((hex >> 8) & 0xff) / 255,
-                blue: CGFloat(hex & 0xff) / 255,
-                alpha: 1)
+            trait.userInterfaceStyle == .dark ? color(dark, darkAlpha) : color(light, lightAlpha)
         })
     }
 
-    // Paper / ink — same values as thomas.md.
-    static let paper = adaptive(light: 0xfbfaf6, dark: 0x131110)
-    static let ink = adaptive(light: 0x26231e, dark: 0xefebe2)
-    static let ink2 = adaptive(light: 0x57534b, dark: 0xcfc9bf)
-    static let muted = adaptive(light: 0x6e695f, dark: 0xa8a195)
-    static let link = adaptive(light: 0x2e2b26, dark: 0xe3ddd2)
-    static let rule = adaptive(light: 0xe7e3da, dark: 0x2c2925)
+    /// The opposite of `ink`: text on an ink-filled button or badge.
+    static let paper = adaptive(light: 0xffffff, dark: 0x0c1522)
+    static let ink = adaptive(light: 0x14202b, dark: 0xf3f6f9)
+    static let ink2 = adaptive(light: 0x35444f, dark: 0xd3dce4)
+    static let muted = adaptive(light: 0x4c5b68, dark: 0xaebcc9)
+    static let rule = adaptive(light: 0x14202b, dark: 0xffffff, lightAlpha: 0.10, darkAlpha: 0.12)
+    /// Chevrons and chart reference lines, which have to stay visible on a panel.
+    static let trace = adaptive(light: 0x14202b, dark: 0xffffff, lightAlpha: 0.34, darkAlpha: 0.38)
+    /// Content panels. Glass is for controls, so these are plain translucency.
+    static let panel = adaptive(light: 0xffffff, dark: 0xffffff, lightAlpha: 0.66, darkAlpha: 0.07)
 
-    // Diagrams sit in the same ink family. Status uses the investing-post green/orange.
-    static let chart = adaptive(light: 0x6e695f, dark: 0xa8a195)
-    static let good = adaptive(light: 0x1baf7a, dark: 0x2ec48c)
-    static let bad = adaptive(light: 0xeb6834, dark: 0xe07a4a)
-    static let alert = adaptive(light: 0xc4472c, dark: 0xe06a4f)
+    // Diagrams sit in the same ink family.
+    static let chart = adaptive(light: 0x4c5b68, dark: 0xaebcc9)
+    static let good = adaptive(light: 0x1e7048, dark: 0x86cda6)
+    static let bad = adaptive(light: 0xa5520f, dark: 0xefa56b)
+    static let alert = adaptive(light: 0xb23a2a, dark: 0xf09a86)
 
-    // Back-compat names. `teal` is the quiet chart color; `yellow` is a problem.
-    static var teal: Color { chart }
-    static var yellow: Color { bad }
-    static var warn: Color { bad }
-    static var black: Color { paper }
-    static var base: Color { paper }
-    static var baseLow: Color { paper }
-    static var trace: Color { rule }
+    // Letter grades, in the app and on the web dashboard.
+    static func grade(_ letter: String?) -> Color {
+        switch letter {
+        case "S": return adaptive(light: 0x8a6200, dark: 0xe8c06a)
+        case "A": return adaptive(light: 0x1e7048, dark: 0x86cda6)
+        case "B": return adaptive(light: 0x2a5fa8, dark: 0x93bdf0)
+        default: return adaptive(light: 0x5d6874, dark: 0xa9b5c0)
+        }
+    }
 
-    static var canvas: some View { paper.ignoresSafeArea() }
+    static let heart = adaptive(light: 0xb23a2a, dark: 0xf09a86)
+    static let hrv = adaptive(light: 0x26704d, dark: 0x86cda6)
+    static let oxygen = adaptive(light: 0x1b66b5, dark: 0x8fc0f2)
+    static let temperature = adaptive(light: 0x8a6200, dark: 0xe8c06a)
 
-    // Sleep stages keep distinct hues (deep / light / REM / wake). Other charts
-    // stay gray unless a value is actually good or a problem.
-    static let deep = adaptive(light: 0x104281, dark: 0x5598e7)
-    static let light = adaptive(light: 0x6da7ec, dark: 0x9ec5f4)
-    static let rem = adaptive(light: 0x1baf7a, dark: 0x2ec48c)
-    static let wake = adaptive(light: 0xeda100, dark: 0xeda100)
+    // Ring battery: green while it is fine, yellow when low, red when nearly empty.
+    // The web dashboard marks the battery low at the same 20 %.
+    static let caution = adaptive(light: 0xc98518, dark: 0xe3ae58)
+    static let batteryLow = 20
+    static let batteryCritical = 10
+    static func battery(_ pct: Int) -> Color {
+        pct < batteryCritical ? alert : (pct < batteryLow ? caution : good)
+    }
+
+    /// The sky behind every screen.
+    static var canvas: some View {
+        LinearGradient(stops: [
+            .init(color: adaptive(light: 0xbfd5e6, dark: 0x0a121e), location: 0),
+            .init(color: adaptive(light: 0xd9e5ed, dark: 0x101d2d), location: 0.36),
+            .init(color: adaptive(light: 0xedf1f4, dark: 0x1a2b3d), location: 0.74),
+            .init(color: adaptive(light: 0xf1f2f2, dark: 0x22364a), location: 1),
+        ], startPoint: .top, endPoint: .bottom)
+        .ignoresSafeArea()
+    }
+
+    static let deep = adaptive(light: 0x1f4e9c, dark: 0x4e83d6)
+    static let light = adaptive(light: 0x6ba4de, dark: 0xa3c6ec)
+    static let rem = adaptive(light: 0x7b62c9, dark: 0xa995e8)
+    static let wake = adaptive(light: 0xc98518, dark: 0xe3ae58)
     static func stage(_ s: Int) -> Color {
         switch s { case 1: return deep; case 2: return light; case 3: return rem; default: return wake }
     }
@@ -70,14 +99,21 @@ enum Obs {
         }
     }
 
-    static func serif(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        .system(size: size, weight: weight, design: .serif)
+    // The system face throughout. The names say what each is for: headings, readings
+    // (digits that line up) and running text.
+    static func serif(_ size: CGFloat, _ weight: Font.Weight = .semibold) -> Font {
+        .system(size: size, weight: weight)
     }
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        .system(size: size, weight: weight, design: .monospaced)
+        .system(size: size, weight: weight).monospacedDigit()
     }
     static func prose(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
         .system(size: size, weight: weight)
+    }
+
+    /// Labels are written in lowercase around the app; show them in sentence case.
+    static func sentence(_ text: String) -> String {
+        text.prefix(1).uppercased() + text.dropFirst()
     }
 }
 
@@ -89,18 +125,18 @@ struct ObsTag: View {
         HStack(spacing: 7) {
             if let icon {
                 Image(systemName: icon)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Obs.muted)
+                    .accessibilityHidden(true)
             }
-            Text(text.uppercased())
-                .font(Obs.mono(11, .medium))
-                .tracking(1.6)
-                .foregroundStyle(Obs.muted)
+            Text(Obs.sentence(text))
+                .font(Obs.prose(16, .semibold))
+                .foregroundStyle(Obs.ink)
         }
     }
 }
 
-/// Hairline between home sections — the thomas.md rule, with air on both sides.
+/// Hairline between two sections that share a panel.
 struct ObsRule: View {
     var body: some View {
         Rectangle().fill(Obs.rule).frame(height: 1)
@@ -110,21 +146,50 @@ struct ObsRule: View {
 
 struct ObsCard: ViewModifier {
     var padding: CGFloat = 18
-    var radius: CGFloat = 10
     func body(content: Content) -> some View {
         content
             .padding(padding)
-            .background(Obs.paper, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(Obs.rule, lineWidth: 1)
-            )
+            .background(Obs.panel, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 }
 
 extension View {
-    func obsCard(padding: CGFloat = 18, radius: CGFloat = 10) -> some View {
-        modifier(ObsCard(padding: padding, radius: radius))
+    /// A capsule button: Liquid Glass on iOS 26, the bordered style before it. `prominent` is the one main action.
+    @ViewBuilder func glassButton(prominent: Bool = false) -> some View {
+        if #available(iOS 26.0, *) {
+            if prominent {
+                buttonStyle(.glassProminent).tint(Obs.ink).buttonBorderShape(.capsule)
+            } else {
+                buttonStyle(.glass).buttonBorderShape(.capsule)
+            }
+        } else if prominent {
+            buttonStyle(.borderedProminent).tint(Obs.ink).buttonBorderShape(.capsule)
+        } else {
+            buttonStyle(.bordered).buttonBorderShape(.capsule)
+        }
+    }
+
+    func obsCard(padding: CGFloat = 18) -> some View {
+        modifier(ObsCard(padding: padding))
+    }
+}
+
+/// The label of a full-width `glassButton`.
+struct ActionLabel: View {
+    let title: String
+    var icon: String? = nil
+    var prominent = false
+    var minHeight: CGFloat = 40
+    @Environment(\.isEnabled) private var isEnabled
+    var body: some View {
+        HStack(spacing: 8) {
+            if let icon { Image(systemName: icon).accessibilityHidden(true) }
+            Text(title)
+        }
+        .font(.body.weight(.semibold))
+        .lineLimit(1).minimumScaleFactor(0.8)
+        .foregroundStyle(!isEnabled ? Obs.muted : (prominent ? Obs.paper : Obs.ink))
+        .frame(maxWidth: .infinity, minHeight: minHeight)
     }
 }
 
@@ -134,10 +199,10 @@ struct ObsStat: View {
     var accent: Color = Obs.ink
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(label).font(Obs.mono(13)).foregroundStyle(Obs.ink2)
+            Text(Obs.sentence(label)).font(Obs.prose(15)).foregroundStyle(Obs.ink2)
             Spacer(minLength: 16)
             Text(value).font(Obs.mono(15, .medium)).foregroundStyle(accent)
-                .monospacedDigit()
+                .multilineTextAlignment(.trailing)
         }
     }
 }

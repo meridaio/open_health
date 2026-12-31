@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   simulator:
-    runs-on: macos-15
+    runs-on: macos-26   # Xcode 26: the app uses iOS 26 SDK symbols
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4

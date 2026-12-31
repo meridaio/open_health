@@ -5,13 +5,13 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Open Oura</string>
+	<string>Tracen</string>
 	<key>CFBundleExecutable</key>
 	<string>OuraApp</string>
 	<key>CFBundleIdentifier</key>
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleName</key>
-	<string>Open Oura</string>
+	<string>Tracen</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -30,24 +30,24 @@
 		<string>location</string>
 	</array>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Open Oura connects to your Oura ring over Bluetooth to read your health data on-device.</string>
+	<string>Tracen connects to your Oura ring over Bluetooth to read your health data on-device.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
-	<string>Open Oura connects to your Oura ring over Bluetooth to read your health data on-device.</string>
+	<string>Tracen connects to your Oura ring over Bluetooth to read your health data on-device.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Open Oura uses your location on-device to record GPS routes, distance, and pace during runs.</string>
+	<string>Tracen uses your location on-device to record GPS routes, distance, and pace during runs.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>Open Oura uses background location on-device so GPS run recording continues while your screen is locked.</string>
+	<string>Tracen uses background location on-device so GPS run recording continues while your screen is locked.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Open Oura connects to your home backup server on your local Wi-Fi network to back up and restore your database without using the cloud.</string>
+	<string>Tracen connects to your home backup server on your local Wi-Fi network to back up and restore your database without using the cloud.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Open Oura can read selected Apple Health data to compare it with your ring metrics on-device.</string>
+	<string>Tracen can read selected Apple Health data to compare it with your ring metrics on-device.</string>
 	<key>NSHealthUpdateUsageDescription</key>
-	<string>Open Oura uses write access only when you choose to export ring-derived sleep, activity, and heart measurements to Apple Health.</string>
+	<string>Tracen uses write access only when you choose to export ring-derived sleep, activity, and heart measurements to Apple Health.</string>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

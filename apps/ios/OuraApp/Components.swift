@@ -119,56 +119,6 @@ private func monotonePath(_ points: [CGPoint]) -> Path {
     return path
 }
 
-// A vitals readout: big mono value, unit, delta vs baseline, sparkline.
-struct VitalCell: View {
-    let tag: String
-    let value: String
-    let unit: String
-    var delta: Double? = nil
-    var series: [Double] = []
-    var baseline: Double? = nil
-    var deltaGoodWhenPositive = true
-    var detail: String? = nil
-    var action: (() -> Void)? = nil
-    var body: some View {
-        let tone = Obs.tone(delta: delta, goodWhenPositive: deltaGoodWhenPositive)
-        let stack = VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                ObsTag(tag)
-                if action != nil {
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(Obs.trace)
-                }
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(value).font(Obs.mono(26, .medium)).foregroundStyle(Obs.ink).monospacedDigit()
-                Text(unit).font(Obs.mono(11)).foregroundStyle(Obs.ink2)
-            }
-            if let d = delta {
-                Text("\(d >= 0 ? "+" : "")\(d, specifier: "%.0f")% vs base")
-                    .font(Obs.mono(10))
-                    .foregroundStyle(tone)
-            }
-            if let detail {
-                Text(detail).font(Obs.mono(10)).foregroundStyle(Obs.ink2)
-            }
-            if series.count > 1 {
-                Sparkline(series: series, accent: tone, baseline: baseline)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        if let action {
-            Button(action: action) { stack.contentShape(Rectangle()) }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(tag) \(value) \(unit)")
-                .accessibilityHint("Shows the trend over time")
-                .accessibilityIdentifier("vital-\(tag)")
-        } else {
-            stack
-        }
-    }
-}
-
 enum VitalPeriod: String, CaseIterable {
     case d7 = "7d", d14 = "14d", d30 = "30d", d90 = "90d", all = "all"
     var days: Int? {
@@ -325,11 +275,11 @@ private struct VitalTrendChart: View {
         return VStack(spacing: 8) {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .trailing, spacing: 0) {
-                    Text(tick(domainHi)).font(Obs.mono(9)).foregroundStyle(Obs.muted)
+                    Text(tick(domainHi)).font(Obs.mono(11)).foregroundStyle(Obs.muted)
                     Spacer()
-                    Text(tick((domainLo + domainHi) / 2)).font(Obs.mono(9)).foregroundStyle(Obs.muted)
+                    Text(tick((domainLo + domainHi) / 2)).font(Obs.mono(11)).foregroundStyle(Obs.muted)
                     Spacer()
-                    Text(tick(domainLo)).font(Obs.mono(9)).foregroundStyle(Obs.muted)
+                    Text(tick(domainLo)).font(Obs.mono(11)).foregroundStyle(Obs.muted)
                 }
                 .frame(width: 36)
                 Canvas { ctx, size in
@@ -338,7 +288,7 @@ private struct VitalTrendChart: View {
                         var grid = Path()
                         grid.move(to: CGPoint(x: 0, y: y))
                         grid.addLine(to: CGPoint(x: size.width, y: y))
-                        ctx.stroke(grid, with: .color(Obs.trace.opacity(0.4)), lineWidth: 0.5)
+                        ctx.stroke(grid, with: .color(Obs.rule), lineWidth: 0.5)
                     }
                     func pt(_ date: String, _ value: Double) -> CGPoint {
                         CGPoint(
@@ -373,18 +323,18 @@ private struct VitalTrendChart: View {
                 .accessibilityLabel("Trend from \(YMD.short(start)) to \(YMD.short(end))")
             }
             HStack {
-                Text(YMD.short(start)).font(Obs.mono(10)).foregroundStyle(Obs.ink2)
+                Text(YMD.short(start)).font(Obs.mono(12)).foregroundStyle(Obs.ink2)
                 Spacer()
                 if let mid = midpoint {
-                    Text(YMD.short(mid)).font(Obs.mono(10)).foregroundStyle(Obs.muted)
+                    Text(YMD.short(mid)).font(Obs.mono(12)).foregroundStyle(Obs.muted)
                     Spacer()
                 }
-                Text(YMD.short(end)).font(Obs.mono(10)).foregroundStyle(Obs.ink2)
+                Text(YMD.short(end)).font(Obs.mono(12)).foregroundStyle(Obs.ink2)
             }
             if baseline != nil {
                 HStack(spacing: 5) {
                     Rectangle().fill(Obs.ink.opacity(0.35)).frame(width: 16, height: 1)
-                    Text("baseline").font(Obs.mono(10)).foregroundStyle(Obs.ink2)
+                    Text("baseline").font(Obs.mono(12)).foregroundStyle(Obs.ink2)
                 }
             }
         }

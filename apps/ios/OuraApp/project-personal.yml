@@ -1,4 +1,4 @@
-# xcodegen spec for a PERSONAL device build of Open Oura: everything comes from
+# xcodegen spec for a PERSONAL device build of Tracen: everything comes from
 # project.yml, signed with your own Apple Developer Team ID and bundle id
 # (1-year sideloading profile).
 #

@@ -5,9 +5,9 @@ import Darwin
 import UIKit
 
 // Shared debug logger for the connect + auth + sync path. View live in Console.app
-// (filter subsystem `md.thomas.openoura`). Stage/progress records replace raw
+// (filter subsystem `io.merida.openoura`). Stage/progress records replace raw
 // frames; authentication traffic and device identities are excluded.
-let ringLog = Logger(subsystem: "md.thomas.openoura", category: "ring")
+let ringLog = Logger(subsystem: "io.merida.openoura", category: "ring")
 extension Data {
     var hexString: String { map { String(format: "%02x", $0) }.joined() }
 }
@@ -79,12 +79,12 @@ final class RingDiag: ObservableObject, @unchecked Sendable {
         let os = ProcessInfo.processInfo.operatingSystemVersionString
         let v = Bundle.main.infoDictionary
         let app = "\(v?["CFBundleShortVersionString"] ?? "?") (\(v?["CFBundleVersion"] ?? "?"))"
-        return "Open Oura \(app); iOS \(os); \(Date())\(droppedNote)\n\(body)"
+        return "Tracen \(app); iOS \(os); \(Date())\(droppedNote)\n\(body)"
     }
 
     func summary() -> String {
         lock.lock(); defer { lock.unlock() }
-        return "Open Oura diagnostics · session=\(DiagStore.shared.sessionID)\n"
+        return "Tracen diagnostics · session=\(DiagStore.shared.sessionID)\n"
             + lines.suffix(80).joined(separator: "\n")
     }
 
@@ -319,6 +319,16 @@ final class RingSync: ObservableObject {
     /// targets THIS ring and not one that merely won the scan.
     @Published private(set) var knownSerial: String? = UserDefaults.standard.string(forKey: "ring.serial")
 
+    /// Whether this iPhone holds a ring key. Only an unpaired phone sees pairing steps.
+    @Published private(set) var isPaired = Keychain.loadKey() != nil
+
+    /// Re-read the Keychain after the key was saved, restored or cleared. It can also be
+    /// unreadable when the app starts on a locked phone.
+    func refreshPairing() {
+        let paired = Keychain.loadKey() != nil
+        if paired != isPaired { isPaired = paired }
+    }
+
     /// A launch/foreground refresh is useful, but reconnecting twice while someone
     /// briefly switches apps is not. Manual sync remains available at any time.
     static let automaticSyncCooldown: TimeInterval = 3 * 60
@@ -371,10 +381,6 @@ final class RingSync: ObservableObject {
         }
         let timestamp = UserDefaults.standard.double(forKey: Self.lastSuccessfulSyncKey)
         lastSuccessfulSyncAt = timestamp > 0 ? Date(timeIntervalSince1970: timestamp) : nil
-    }
-
-    var wasRecentlySynced: Bool {
-        lastSuccessfulSyncAt.map { Date().timeIntervalSince($0) < Self.automaticSyncCooldown } ?? false
     }
 
     /// Opportunistic refresh used at launch and when returning to the app. It never
@@ -533,6 +539,7 @@ final class RingSync: ObservableObject {
         do {
             let serial = try await s.factoryReset(keyHex: keyHex, confirmSerial: confirmSerial)
             Keychain.clearKey()
+            refreshPairing()
             UserDefaults.standard.removeObject(forKey: Self.preferredPeripheralKey)
             lastReport = nil
             dlog("reset", "wiped \(serial)")
@@ -603,10 +610,11 @@ final class RingSync: ObservableObject {
             // Persist BEFORE anything else can fail: the ring now holds this key and
             // will not hand it back.
             Keychain.saveKey(report.keyHex)
+            refreshPairing()
             rememberSerial(report.serial)
             rememberPeripheral(t.connectedPeripheralID)
             dlog("pair", "paired \(report.serial) minted=\(report.minted)")
-            status = "paired with \(report.serial) — key saved to this iPhone. Back it up: it can't be read off the ring."
+            status = "paired with \(report.serial) — key saved to this iPhone. Back it up from Help & diagnostics > Ring key: it can't be read off the ring."
             return report.keyHex
         } catch {
             dlog("pair", "FAILED: \(error)")
@@ -737,6 +745,7 @@ final class RingSync: ObservableObject {
                     guard self?.attemptID == expectedAttempt, self?.busy == true, self?.paused == false else { return }
                     if stage == "setup" {
                         Keychain.saveKey(key)
+                        self?.refreshPairing()
                     }
                     if events > 0 {
                         self?.rememberPeripheral(t.connectedPeripheralID)
@@ -745,6 +754,7 @@ final class RingSync: ObservableObject {
                 }
                 let report = try await s.sync(dbPath: DB.url.path, keyHex: key, progress: progress)
                 Keychain.saveKey(key)
+                refreshPairing()
                 rememberSerial(report.serial)
                 rememberPeripheral(t.connectedPeripheralID)
 
