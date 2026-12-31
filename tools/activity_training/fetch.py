@@ -60,7 +60,8 @@ def archive(url, path, member=None):
     os.makedirs(os.path.dirname(d), exist_ok=True)
     if not os.path.exists(d):
         print(path, flush=True)
-        with urllib.request.urlopen(url, timeout=120) as r, open(d + ".part", "wb") as f:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=120) as r, open(d + ".part", "wb") as f:
             shutil.copyfileobj(r, f, 1 << 20)
         os.rename(d + ".part", d)
     if member:

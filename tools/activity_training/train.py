@@ -53,7 +53,7 @@ if __name__ == "__main__":
     bouts = Bouts(lab)
     bouts.life = life(A.fold)[0]
     q = Queue(24)
-    W = [Process(target=worker, args=(q, cap, bouts, 1000 * A.fold + i, A.bs), daemon=True) for i in range(A.procs)]
+    W = [Process(target=worker, args=(q, cap, bouts, 1000 * (99 if A.fold < 0 else A.fold) + i, A.bs), daemon=True) for i in range(A.procs)]
     [w.start() for w in W]
     net = Net(w=A.w)
     ema = Net(w=A.w)
