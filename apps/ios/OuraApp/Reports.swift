@@ -1321,6 +1321,9 @@ struct ActivityReport: View {
             Readout(value: String(format: "%.1f MET", peak), caption: "peak intensity")
         }
         .obsCard()
+
+        ActivityList(s: s, day: day)
+            .obsCard()
     }
 }
 

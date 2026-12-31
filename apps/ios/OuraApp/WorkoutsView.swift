@@ -86,6 +86,7 @@ struct WorkoutListRow: View {
 struct WorkoutsListView: View {
     let onStartRun: () -> Void
     let onLogSwim: () -> Void
+    @Environment(\.reloadSummary) private var reloadSummary
     @State private var filter: WorkoutSport? = nil
     @State private var workouts: [PersonalWorkout] = []
 
@@ -150,7 +151,9 @@ struct WorkoutsListView: View {
                             .contextMenu {
                                 Button(role: .destructive) {
                                     try? WorkoutStore.shared.delete(id: w.id)
+                                    ActivityLabels.forget(w)
                                     reload()
+                                    reloadSummary()
                                 } label: {
                                     Label("Delete workout", systemImage: "trash")
                                 }
@@ -181,6 +184,7 @@ struct WorkoutsListView: View {
 
 struct RunRecorderView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.reloadSummary) private var reloadSummary
     @StateObject private var recorder = RunRecorder()
     @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
     @State private var showFinishConfirm = false
@@ -347,6 +351,7 @@ struct RunRecorderView: View {
                             : nil
                         _ = try recorder.finish(notes: runNotes, indoorDistanceMeters: distance)
                         BackupManager.shared.triggerAutoBackupIfHome(reason: "run saved")
+                        reloadSummary()
                         dismiss()
                     } catch {
                         saveError = error.localizedDescription
@@ -428,6 +433,7 @@ struct SwimLogSheet: View {
     private static let strokes = ["Freestyle", "Mixed", "Breaststroke", "Backstroke", "Butterfly", "Drills"]
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.reloadSummary) private var reloadSummary
     @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
     @State private var preset: PoolPreset = UnitSystem.current.isMetric ? .m25 : .yd25
     @State private var laps: Int = 40
@@ -542,7 +548,9 @@ struct SwimLogSheet: View {
         )
         do {
             try WorkoutStore.shared.save(workout)
+            ActivityLabels.learn(from: workout)
             BackupManager.shared.triggerAutoBackupIfHome(reason: "swim logged")
+            reloadSummary()
             dismiss()
         } catch {
             saveError = error.localizedDescription
@@ -555,6 +563,7 @@ struct SwimLogSheet: View {
 struct WorkoutDetailView: View {
     let workout: PersonalWorkout
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.reloadSummary) private var reloadSummary
     @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
     @State private var points: [RoutePoint] = []
     @State private var ringMetrics: RingWorkoutMetrics?
@@ -704,6 +713,8 @@ struct WorkoutDetailView: View {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) {
                 try? WorkoutStore.shared.delete(id: workout.id)
+                ActivityLabels.forget(workout)
+                reloadSummary()
                 dismiss()
             }
         } message: {

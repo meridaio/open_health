@@ -42,6 +42,7 @@ jobs:
           node tools/test_sleep_charts.cjs
           npm install --prefix /tmp/oura-dom-check jsdom@26 --no-audit --no-fund
           NODE_PATH=/tmp/oura-dom-check/node_modules node tools/test_day_view.cjs
+          NODE_PATH=/tmp/oura-dom-check/node_modules node tools/test_activity_labels.cjs
       - name: Build Rust iOS framework
         run: bash apps/ios/build-xcframework.sh
       - name: Generate simulator project

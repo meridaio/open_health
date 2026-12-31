@@ -28,7 +28,8 @@ pub fn rmssd(ibi_ms: Vec<u16>) -> f64 {
 /// Oura's private ML models (cardiovascular age, activity sessions, NSSA) run only on
 /// the desktop. Here [`oura_summary::NoModelRunner`] leaves those fields null while our
 /// own pure-Rust sleep stager (`oura-sleep`) still stages nights with enough pulse data
-/// (falling back to the ring's own staging when present).
+/// (falling back to the ring's own staging when present) and our activity detector
+/// (`oura-activity`) still fills `activity`.
 ///
 /// Returns the summary JSON string, or `{ "error": "…" }`.
 #[uniffi::export]
@@ -41,6 +42,18 @@ pub fn summary_json(db_path: String, tz_offset: i64) -> String {
         Ok(v) => v.to_string(),
         Err(e) => json!({ "error": e.to_string() }).to_string(),
     }
+}
+
+/// Record what the wearer says an activity was. `edit_json` is `{start_unix, end_unix, label}`,
+/// or `{…, "reset": true}` to forget it; see [`oura_summary::activity_labels::write`].
+///
+/// Returns `{ "ok": true }`, or `{ "ok": false, "error": "…" }`.
+#[uniffi::export]
+pub fn set_activity_label(db_path: String, edit_json: String) -> String {
+    let edit = serde_json::from_str(&edit_json).unwrap_or(serde_json::Value::Null);
+    oura_summary::activity_labels::write(std::path::Path::new(&db_path), &edit)
+        .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() }))
+        .to_string()
 }
 
 /// Hourly heart-rate bars for the HR detail screen — one bar per local-clock

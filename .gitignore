@@ -35,6 +35,9 @@ profile.json
 feature_modes.json
 nssa_cache.json
 open_sleep_cache.json
+open_activity_cache.json
+activity_labels.json
+bedtime_overrides.json
 
 # Python research/test bytecode
 __pycache__/
@@ -42,3 +45,6 @@ tools/oura_tokens.txt
 
 # sleep-staging training data and checkpoints (tools/sleep_training)
 sleep_work/
+
+# activity-detection training data and checkpoints (tools/activity_training)
+activity_work/

@@ -240,6 +240,7 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         )
 
         try store.save(workout, points: recordedPoints)
+        if store === WorkoutStore.shared { ActivityLabels.learn(from: workout) }
         dlog("workout", "saved run indoor=\(isIndoor) distance=\(Int(distance))m duration=\(Int(frozenDuration))s pts=\(recordedPoints.count)")
         discard()
         return workout

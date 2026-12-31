@@ -31,6 +31,7 @@ each is ported; this index is the status table.
 | Activity targets / cals / MET | `actinfo_target_to_cal @ 0x1cd2c8`, `actinfo_update_5_min_classification @ 0x1cd640` | `oura-analysis::metabolic` | ◐ VO2max/BMR/steps→m ported+tested; MET-class ordering + calorie/step regression best-effort |
 | Cycle prediction / tracking | `cycle_prediction_calculate @ 0x1e2864`, `cycle_tracking_calculate @ 0x1e4244` | - | ◐ day-type thresholds + 0.18–0.30 sine band recovered; fit_sin/sine_from_range unresolved - deferred |
 | **Sleep hypnogram, our own model** | none: trained by us on public sleep-lab data | `crates/oura-sleep` | ✅ what the apps show when a night has enough pulse (see [open-sleep-staging.md](open-sleep-staging.md)) |
+| **Activity detection, our own model** | none: trained by us on public wrist recordings | `crates/oura-activity` | ✅ what the apps show (see [open-activity-detection.md](open-activity-detection.md)) |
 | **Sleep hypnogram (staging)** | NSSA PyTorch model (`sleepstaging_2_6_0`) + native `oura_ops` from libalgos.so - not in ecore | `tools/run_sleep_model.py` | ✅ official pipeline reproduced (see [sleep-staging.md](sleep-staging.md)) |
 
 ## Device vs cloud (corrected)

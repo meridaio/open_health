@@ -13,6 +13,8 @@
 //! *render* it: web `dashboard/web/app.js`, iOS `apps/ios/OuraApp/OuraApp.swift`. See
 //! `docs/clients.md`.
 
+pub mod activity;
+pub mod activity_labels;
 pub mod hourly_hr;
 pub mod open_staging;
 pub mod readiness;
@@ -2177,17 +2179,23 @@ pub fn build_summary(
     };
     let mut staging_streams: Vec<open_staging::Streams> = Vec::new();
     staging_streams.resize_with(nights.len(), Default::default);
+    let mut day_streams = activity::Streams::default();
     for (ds, tag, jstr, cu) in &events {
         if !is_dated(*ds, *cu) {
             continue;
         }
-        let Some(idx) = find_night(*ds, *cu, &nights) else {
-            continue;
-        };
         let n = name_of(*tag);
+        let night = find_night(*ds, *cu, &nights);
+        if night.is_none() && !activity::Streams::reads(n) {
+            continue;
+        }
         let v: Value = match serde_json::from_str(jstr) {
             Ok(v) => v,
             Err(_) => continue,
+        };
+        day_streams.push(n, unix_s_at(*ds, *cu), &v);
+        let Some(idx) = night else {
+            continue;
         };
         staging_streams[idx].push(n, *ds, &v);
         match n {
@@ -2632,10 +2640,19 @@ pub fn build_summary(
         None => Value::Null,
     };
 
-    let mut activity = activity_raw
-        .as_ref()
-        .and_then(|v| v["sessions"].as_array().cloned())
-        .unwrap_or_default();
+    // Our own detector and the wearer's labels, on both clients. Oura's activity model runs
+    // only behind the dashboard; its name for the same span is kept as a comparison.
+    let labels = activity_labels::read(db);
+    let slept: Vec<activity::Night> = nights
+        .iter()
+        .map(|nt| activity::Night {
+            start: unix_s_at(nt.start_ds, nt.captured_unix),
+            end: unix_s_at(nt.end_ds, nt.captured_unix),
+            lowest_pulse: nt.hr.iter().copied().reduce(f64::min),
+        })
+        .collect();
+    let mut activity = activity::sessions(db, &day_streams, &labels, &slept, tz);
+    activity::compare(&mut activity, activity_raw.as_ref());
 
     let mut prof_sum: std::collections::BTreeMap<String, [f64; 96]> = Default::default();
     let mut prof_cnt: std::collections::BTreeMap<String, [u32; 96]> = Default::default();
@@ -3045,6 +3062,8 @@ pub fn build_summary(
         "cardio": cva,
         "fitness": { "vo2max": (vo2max * 10.0).round() / 10.0 },
         "activity": activity,
+        "activity_dismissed": activity::dismissed(&labels, tz),
+        "activity_names": activity::names(&labels),
         "activity_profile": activity_profile,
         "activity_daily": activity_daily,
         "vitals": {

@@ -16,10 +16,10 @@ pub const OUTPUTS: usize = 5;
 
 /// Why a weights blob was rejected.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BadWeights(&'static str);
+pub struct BadWeights(pub &'static str);
 impl fmt::Display for BadWeights {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "sleep model weights: {}", self.0)
+        write!(f, "model weights: {}", self.0)
     }
 }
 impl std::error::Error for BadWeights {}
@@ -40,7 +40,8 @@ impl Tensor {
     }
 }
 
-struct Conv {
+/// A 1-D convolution. Shared with `oura-activity`.
+pub struct Conv {
     inp: usize,
     out: usize,
     k: usize,
@@ -52,7 +53,7 @@ struct Conv {
 }
 
 impl Conv {
-    fn run(&self, x: &Tensor) -> Tensor {
+    pub fn run(&self, x: &Tensor) -> Tensor {
         debug_assert_eq!(x.ch, self.inp);
         let span = self.dil * (self.k - 1);
         let len = (x.len + 2 * self.pad).saturating_sub(span + 1) / self.stride + 1;
@@ -89,12 +90,12 @@ impl Conv {
 }
 
 /// Layer norm over channels at each time step.
-struct Norm {
+pub struct Norm {
     g: Vec<f32>,
     b: Vec<f32>,
 }
 impl Norm {
-    fn run(&self, x: &mut Tensor) {
+    pub fn run(&self, x: &mut Tensor) {
         let (ch, len) = (x.ch, x.len);
         let mut mean = vec![0f32; len];
         let mut var = vec![0f32; len];
@@ -119,7 +120,7 @@ impl Norm {
     }
 }
 
-fn relu(x: &mut Tensor) {
+pub fn relu(x: &mut Tensor) {
     x.data.iter_mut().for_each(|v| *v = v.max(0.0));
 }
 fn concat(a: Tensor, b: &Tensor) -> Tensor {
@@ -129,10 +130,22 @@ fn concat(a: Tensor, b: &Tensor) -> Tensor {
     Tensor { ch: a.ch + b.ch, len: a.len, data }
 }
 
-struct Block {
+/// One dilated residual block: norm, five-epoch convolution, ReLU, pointwise mix.
+pub struct Block {
     norm: Norm,
     wide: Conv,
     point: Conv,
+}
+impl Block {
+    /// `z += f(z)`.
+    pub fn run(&self, z: &mut Tensor) {
+        let mut y = z.clone();
+        self.norm.run(&mut y);
+        y = self.wide.run(&y);
+        relu(&mut y);
+        y = self.point.run(&y);
+        z.data.iter_mut().zip(&y.data).for_each(|(a, v)| *a += v);
+    }
 }
 
 pub struct Net {
@@ -156,26 +169,38 @@ fn half(h: u16) -> f32 {
     }
 }
 
-struct Reader<'a>(&'a [u8]);
+/// Reads layers in the order they were exported.
+pub struct Reader<'a>(pub &'a [u8]);
 impl Reader<'_> {
-    fn u32(&mut self) -> Result<usize, BadWeights> {
+    pub fn u32(&mut self) -> Result<usize, BadWeights> {
         let (a, rest) = self.0.split_at_checked(4).ok_or(BadWeights("truncated"))?;
         self.0 = rest;
         Ok(u32::from_le_bytes([a[0], a[1], a[2], a[3]]) as usize)
     }
-    fn halves(&mut self, n: usize) -> Result<Vec<f32>, BadWeights> {
+    pub fn halves(&mut self, n: usize) -> Result<Vec<f32>, BadWeights> {
         let (a, rest) = self.0.split_at_checked(2 * n).ok_or(BadWeights("truncated"))?;
         self.0 = rest;
         let v: Vec<f32> = a.chunks_exact(2).map(|b| half(u16::from_le_bytes([b[0], b[1]]))).collect();
         if v.iter().all(|x| x.is_finite()) { Ok(v) } else { Err(BadWeights("not finite")) }
     }
     #[allow(clippy::too_many_arguments)]
-    fn conv(&mut self, inp: usize, out: usize, k: usize, stride: usize, pad: usize, dil: usize) -> Result<Conv, BadWeights> {
+    pub fn conv(&mut self, inp: usize, out: usize, k: usize, stride: usize, pad: usize, dil: usize) -> Result<Conv, BadWeights> {
         Ok(Conv { inp, out, k, stride, pad, dil, w: self.halves(inp * out * k)?, b: self.halves(out)? })
     }
-    fn norm(&mut self, ch: usize) -> Result<Norm, BadWeights> {
+    pub fn norm(&mut self, ch: usize) -> Result<Norm, BadWeights> {
         Ok(Norm { g: self.halves(ch)?, b: self.halves(ch)? })
     }
+    pub fn block(&mut self, ch: usize, dil: usize) -> Result<Block, BadWeights> {
+        Ok(Block { norm: self.norm(ch)?, wide: self.conv(ch, ch, 5, 1, 2 * dil, dil)?, point: self.conv(ch, ch, 1, 1, 0, 1)? })
+    }
+}
+
+/// Softmax of one time step.
+pub fn softmax<const N: usize>(l: [f32; N]) -> [f32; N] {
+    let top = l.iter().copied().fold(f32::MIN, f32::max);
+    let e = l.map(|v| (v - top).exp());
+    let sum: f32 = e.iter().sum();
+    e.map(|v| v / sum)
 }
 
 impl Net {
@@ -196,7 +221,7 @@ impl Net {
         let join = r.conv(128, c, 1, 1, 0, 1)?;
         let mut blocks = Vec::new();
         for d in DILATIONS {
-            blocks.push(Block { norm: r.norm(c)?, wide: r.conv(c, c, 5, 1, 2 * d, d)?, point: r.conv(c, c, 1, 1, 0, 1)? });
+            blocks.push(r.block(c, d)?);
         }
         let net = Net { features: nf, pulse, feat, join, blocks, norm: r.norm(c)?, head: r.conv(c, OUTPUTS, 1, 1, 0, 1)? };
         if r.0.is_empty() { Ok(net) } else { Err(BadWeights("trailing bytes")) }
@@ -220,22 +245,13 @@ impl Net {
         let mut z = self.join.run(&concat(x, &f));
         relu(&mut z);
         for b in &self.blocks {
-            let mut y = z.clone();
-            b.norm.run(&mut y);
-            y = b.wide.run(&y);
-            relu(&mut y);
-            y = b.point.run(&y);
-            z.data.iter_mut().zip(&y.data).for_each(|(a, v)| *a += v);
+            b.run(&mut z);
         }
         self.norm.run(&mut z);
         let o = self.head.run(&z);
         (0..o.len)
             .map(|t| {
-                let l: [f32; OUTPUTS] = std::array::from_fn(|c| o.row(c)[t]);
-                let top = l.iter().copied().fold(f32::MIN, f32::max);
-                let e = l.map(|v| (v - top).exp());
-                let sum: f32 = e.iter().sum();
-                e.map(|v| v / sum)
+                softmax::<OUTPUTS>(std::array::from_fn(|c| o.row(c)[t]))
             })
             .collect()
     }
