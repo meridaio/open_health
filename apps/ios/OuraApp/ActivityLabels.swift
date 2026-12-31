@@ -110,7 +110,7 @@ struct ActivityList: View {
         let dismissed = s.activity_dismissed.filter { $0.day == day }
 
         VStack(alignment: .leading, spacing: 14) {
-            Rule("activities")
+            Rule("Activities")
             if found.isEmpty {
                 Text("No activities detected this day.").font(.footnote).foregroundStyle(Obs.muted)
             }
@@ -131,9 +131,13 @@ struct ActivityList: View {
                     .font(.footnote)
                 }
             }
-            Button { editing = .add } label: { Label("Add activity", systemImage: "plus") }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+            Button { editing = .add } label: {
+                Label("Add activity", systemImage: "plus")
+                    .font(Obs.prose(14, .medium))
+                    .foregroundStyle(Obs.ink)
+            }
+            .glassButton()
+            .controlSize(.small)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .sheet(item: $editing) { edit in

@@ -17,7 +17,13 @@ def one(i):
         if len([f for f in os.listdir(ROOT + "prep") if f.startswith(f"bigideas__{p}_")]):
             return p, "have"
         for k in ("ACC", "HR"):
-            urllib.request.urlretrieve(f"{B}{p}/{k}_{p}.csv", d + k + ".csv")
+            for attempt in range(3):
+                try:
+                    urllib.request.urlretrieve(f"{B}{p}/{k}_{p}.csv", d + k + ".csv")
+                    break
+                except Exception:
+                    if attempt == 2:
+                        raise
         hr = pd.read_csv(d + "HR.csv", header=0, names=["t", "hr"])
         hr["t"] = pd.to_datetime(hr.t.astype(str).str.strip(), format="mixed", errors="coerce")
         hr = hr.dropna()
@@ -26,7 +32,7 @@ def one(i):
         )
         hs = hs[~hs.index.duplicated()]
         parts = []
-        for c in pd.read_csv(d + "ACC.csv", header=0, names=["t", "x", "y", "z"], chunksize=8_000_000):
+        for c in pd.read_csv(d + "ACC.csv", header=0, names=["t", "x", "y", "z"], chunksize=2_000_000):
             t = (
                 pd.to_datetime(c.t.astype(str).str.strip(), format="mixed", errors="coerce")
                 .values.astype("datetime64[ms]")
@@ -65,6 +71,9 @@ def one(i):
             save("bigideas", p, f"{p}_{day}", sec, np.full(86400, "unlabelled"), h)
         return p, len(np.unique(u // 86400))
     except Exception as e:
+        for f in os.listdir(ROOT + "prep"):
+            if f.startswith(f"bigideas__{p}_"):
+                os.remove(ROOT + "prep/" + f)
         return p, repr(e)
     finally:
         for k in ("ACC", "HR"):
@@ -73,6 +82,6 @@ def one(i):
 
 
 if __name__ == "__main__":
-    with Pool(4) as p:
+    with Pool(2) as p:
         for r in p.imap_unordered(one, range(1, 17)):
             print(r, flush=True)
