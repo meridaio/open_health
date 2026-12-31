@@ -318,7 +318,210 @@ struct ReadinessDay: Codable, Identifiable {
         return known == stats.count ? "The average of your five stats" : "The average of the \(known) stats known so far"
     }
 }
+struct StressDay: Codable, Identifiable, Equatable {
+    var date: String
+    var stressed_min: Int = 0
+    var engaged_min: Int = 0
+    var relaxed_min: Int = 0
+    var restored_min: Int = 0
+    var valid_samples: Int = 0
+    var rejected_active_samples: Int = 0
+    var mean_hrv_ms: Double?
+    var baseline_hrv_ms: Double?
+    var baseline_source: String?
+    var source: String?
+    var status: String = "no_data"
+    /// Each point is `[unix_s, intensity (0..100), zone_code (0..3)]`.
+    var samples: [[Double]] = []
+    var id: String { date }
+    var totalMinutes: Int { stressed_min + engaged_min + relaxed_min + restored_min }
+
+    enum CodingKeys: String, CodingKey {
+        case date, stressed_min, engaged_min, relaxed_min, restored_min
+        case valid_samples, rejected_active_samples, mean_hrv_ms, baseline_hrv_ms
+        case baseline_source, source, status, samples
+    }
+
+    init(
+        date: String,
+        stressed_min: Int = 0,
+        engaged_min: Int = 0,
+        relaxed_min: Int = 0,
+        restored_min: Int = 0,
+        valid_samples: Int = 0,
+        rejected_active_samples: Int = 0,
+        mean_hrv_ms: Double? = nil,
+        baseline_hrv_ms: Double? = nil,
+        baseline_source: String? = nil,
+        source: String? = nil,
+        status: String = "no_data",
+        samples: [[Double]] = []
+    ) {
+        self.date = date
+        self.stressed_min = stressed_min
+        self.engaged_min = engaged_min
+        self.relaxed_min = relaxed_min
+        self.restored_min = restored_min
+        self.valid_samples = valid_samples
+        self.rejected_active_samples = rejected_active_samples
+        self.mean_hrv_ms = mean_hrv_ms
+        self.baseline_hrv_ms = baseline_hrv_ms
+        self.baseline_source = baseline_source
+        self.source = source
+        self.status = status
+        self.samples = samples
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        date = (try? c.decode(String.self, forKey: .date)) ?? ""
+        stressed_min = (try? c.decodeIfPresent(Int.self, forKey: .stressed_min)) ?? 0
+        engaged_min = (try? c.decodeIfPresent(Int.self, forKey: .engaged_min)) ?? 0
+        relaxed_min = (try? c.decodeIfPresent(Int.self, forKey: .relaxed_min)) ?? 0
+        restored_min = (try? c.decodeIfPresent(Int.self, forKey: .restored_min)) ?? 0
+        valid_samples = (try? c.decodeIfPresent(Int.self, forKey: .valid_samples)) ?? 0
+        rejected_active_samples = (try? c.decodeIfPresent(Int.self, forKey: .rejected_active_samples)) ?? 0
+        mean_hrv_ms = try? c.decodeIfPresent(Double.self, forKey: .mean_hrv_ms)
+        baseline_hrv_ms = try? c.decodeIfPresent(Double.self, forKey: .baseline_hrv_ms)
+        baseline_source = try? c.decodeIfPresent(String.self, forKey: .baseline_source)
+        source = try? c.decodeIfPresent(String.self, forKey: .source)
+        status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? "no_data"
+        samples = (try? c.decodeIfPresent([[Double]].self, forKey: .samples)) ?? []
+    }
+}
+
+struct StressSummary: Codable, Equatable {
+    var has_daytime_data: Bool = false
+    var baseline_hrv_ms: Double?
+    var night_baseline_hrv_ms: Double?
+    var baseline_source: String?
+    var daily: [String: StressDay] = [:]
+
+    enum CodingKeys: String, CodingKey {
+        case has_daytime_data, baseline_hrv_ms, night_baseline_hrv_ms, baseline_source, daily
+    }
+
+    init(
+        has_daytime_data: Bool = false,
+        baseline_hrv_ms: Double? = nil,
+        night_baseline_hrv_ms: Double? = nil,
+        baseline_source: String? = nil,
+        daily: [String: StressDay] = [:]
+    ) {
+        self.has_daytime_data = has_daytime_data
+        self.baseline_hrv_ms = baseline_hrv_ms
+        self.night_baseline_hrv_ms = night_baseline_hrv_ms
+        self.baseline_source = baseline_source
+        self.daily = daily
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        has_daytime_data = (try? c.decodeIfPresent(Bool.self, forKey: .has_daytime_data)) ?? false
+        baseline_hrv_ms = try? c.decodeIfPresent(Double.self, forKey: .baseline_hrv_ms)
+        night_baseline_hrv_ms = try? c.decodeIfPresent(Double.self, forKey: .night_baseline_hrv_ms)
+        baseline_source = try? c.decodeIfPresent(String.self, forKey: .baseline_source)
+        daily = (try? c.decodeIfPresent([String: StressDay].self, forKey: .daily)) ?? [:]
+    }
+}
+
+struct ResilienceAxis: Codable, Equatable {
+    var score: Double?
+    var grade: String?
+    var valid_days: Int?
+    var valid_nights: Int?
+    var avg_stressed_min: Double?
+    var avg_restored_min: Double?
+    var avg_hrv_ms: Double?
+    var avg_rhr_bpm: Double?
+    var avg_sleep_score: Double?
+    var note: String?
+}
+
+struct ResiliencePoint: Codable, Identifiable, Equatable {
+    var date: String
+    var score: Double?
+    var grade: String?
+    var level: String?
+    var daytime_score: Double?
+    var nighttime_score: Double?
+    var id: String { date }
+}
+
+struct ResilienceSummary: Codable, Equatable {
+    var available: Bool = false
+    var provisional: Bool = false
+    var status: String = "building"
+    var date: String?
+    var score: Double?
+    var grade: String?
+    var level: String?
+    var window_days: Int = 14
+    var min_days: Int = 5
+    var days_with_data: Int = 0
+    var daytime: ResilienceAxis?
+    var nighttime: ResilienceAxis?
+    var explanation: String?
+    var trend: [ResiliencePoint] = []
+
+    enum CodingKeys: String, CodingKey {
+        case available, provisional, status, date, score, grade, level
+        case window_days, min_days, days_with_data, daytime, nighttime, explanation, trend
+    }
+
+    init(
+        available: Bool = false,
+        provisional: Bool = false,
+        status: String = "building",
+        date: String? = nil,
+        score: Double? = nil,
+        grade: String? = nil,
+        level: String? = nil,
+        window_days: Int = 14,
+        min_days: Int = 5,
+        days_with_data: Int = 0,
+        daytime: ResilienceAxis? = nil,
+        nighttime: ResilienceAxis? = nil,
+        explanation: String? = nil,
+        trend: [ResiliencePoint] = []
+    ) {
+        self.available = available
+        self.provisional = provisional
+        self.status = status
+        self.date = date
+        self.score = score
+        self.grade = grade
+        self.level = level
+        self.window_days = window_days
+        self.min_days = min_days
+        self.days_with_data = days_with_data
+        self.daytime = daytime
+        self.nighttime = nighttime
+        self.explanation = explanation
+        self.trend = trend
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        available = (try? c.decodeIfPresent(Bool.self, forKey: .available)) ?? false
+        provisional = (try? c.decodeIfPresent(Bool.self, forKey: .provisional)) ?? false
+        status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? "building"
+        date = try? c.decodeIfPresent(String.self, forKey: .date)
+        score = try? c.decodeIfPresent(Double.self, forKey: .score)
+        grade = try? c.decodeIfPresent(String.self, forKey: .grade)
+        level = try? c.decodeIfPresent(String.self, forKey: .level)
+        window_days = (try? c.decodeIfPresent(Int.self, forKey: .window_days)) ?? 14
+        min_days = (try? c.decodeIfPresent(Int.self, forKey: .min_days)) ?? 5
+        days_with_data = (try? c.decodeIfPresent(Int.self, forKey: .days_with_data)) ?? 0
+        daytime = try? c.decodeIfPresent(ResilienceAxis.self, forKey: .daytime)
+        nighttime = try? c.decodeIfPresent(ResilienceAxis.self, forKey: .nighttime)
+        explanation = try? c.decodeIfPresent(String.self, forKey: .explanation)
+        trend = (try? c.decodeIfPresent([ResiliencePoint].self, forKey: .trend)) ?? []
+    }
+}
+
 struct Summary: Codable {
+    var tz: Double?
     var digest: String?
     var device: Device?
     var nights: [NightRow] = []
@@ -332,10 +535,12 @@ struct Summary: Codable {
     var symptoms: IllnessResult?
     /// Graded mornings, oldest first.
     var readiness: [ReadinessDay] = []
+    var stress: StressSummary?
+    var resilience: ResilienceSummary?
     var error: String?
     enum CodingKeys: String, CodingKey {
-        case digest, device, nights, clock, vitals, activity_profile, activity_daily, profile, fitness, error
-        case symptoms, readiness
+        case tz, digest, device, nights, clock, vitals, activity_profile, activity_daily, profile, fitness, error
+        case symptoms, readiness, stress, resilience
         case sleepDebt = "sleep_debt"
     }
     init() {}
@@ -345,6 +550,7 @@ struct Summary: Codable {
     /// Summary that carries the message instead of a generic "decode failed".
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        tz = try? c.decodeIfPresent(Double.self, forKey: .tz)
         digest = try? c.decodeIfPresent(String.self, forKey: .digest)
         device = try? c.decodeIfPresent(Device.self, forKey: .device)
         nights = (try? c.decodeIfPresent([NightRow].self, forKey: .nights)) ?? []
@@ -357,6 +563,8 @@ struct Summary: Codable {
         sleepDebt = try? c.decodeIfPresent(SleepDebtSummary.self, forKey: .sleepDebt)
         symptoms = try? c.decodeIfPresent(IllnessResult.self, forKey: .symptoms)
         readiness = (try? c.decodeIfPresent([ReadinessDay].self, forKey: .readiness)) ?? []
+        stress = try? c.decodeIfPresent(StressSummary.self, forKey: .stress)
+        resilience = try? c.decodeIfPresent(ResilienceSummary.self, forKey: .resilience)
         error = try? c.decodeIfPresent(String.self, forKey: .error)
     }
     /// recent days (newest first) that have a movement profile.
@@ -385,10 +593,11 @@ extension Summary {
         return String(format: "%04d-%02d-%02d", o.year ?? 0, o.month ?? 0, o.day ?? 0)
     }
 
-    // every date with a night (by wake date) or activity — newest first; the unit both
-    // the home hero and AllDaysView iterate.
+    // every date with a night (by wake date), activity, or daytime stress — newest first;
+    // the unit both the home hero and AllDaysView iterate.
     var days: [String] {
         var set = Set(activity_profile.keys)
+        if let stress { set.formUnion(stress.daily.keys) }
         for n in nights { if let w = wakeYmd(n) { set.insert(w) } }
         return set.sorted(by: >)
     }

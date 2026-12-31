@@ -259,7 +259,7 @@ struct Readout: View {
 // ── the polysomnograph: hypnogram + aligned signal lanes + a touch scrubber ──
 /// Horizontally centers its child at `x`, clamped inside the container bounds so a
 /// scrubber badge never clips past the left or right edge of the chart.
-private struct ClampedXLayout: Layout {
+struct ClampedXLayout: Layout {
     let x: CGFloat
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let height = subviews.first?.sizeThatFits(.unspecified).height ?? 0
@@ -1321,6 +1321,10 @@ struct ActivityReport: View {
             Readout(value: String(format: "%.1f MET", peak), caption: "peak intensity")
         }
         .obsCard()
+
+        if s.stress != nil {
+            DaytimeStressSection(s: s, day: day)
+        }
     }
 }
 

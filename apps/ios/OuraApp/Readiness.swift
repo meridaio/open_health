@@ -117,6 +117,17 @@ struct ReadinessView: View {
                             .font(Obs.prose(16)).foregroundStyle(Obs.ink2)
                             .padding(.horizontal, 8)
                     }
+                    if let resilience = s.resilience {
+                        if resilience.available {
+                            NavigationLink(value: AppRoute.resilience) {
+                                ResilienceCard(resilience: resilience)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            ResilienceCard(resilience: resilience)
+                        }
+                    }
                     if let radar = s.symptoms, radar.available {
                         IllnessCard(illness: radar).obsCard()
                     }
