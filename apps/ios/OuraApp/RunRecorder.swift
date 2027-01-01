@@ -44,6 +44,7 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var activeSplitMeters: Double = 1000.0
     private var recentWindow: [(ts: Double, cumDist: Double)] = []
     private let defaults: UserDefaults
+    private let liveActivity = RunLiveActivityController()
 
     /// Without location updates iOS suspends the app when the screen locks and may end
     /// it, so an indoor run's clock is saved and picked up by `restoreIndoorRun()`.
@@ -73,6 +74,17 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     var avgPaceSecPerKm: Double? {
         guard distanceMeters >= 50, elapsedSeconds >= 5 else { return nil }
         return elapsedSeconds / (distanceMeters / 1000.0)
+    }
+
+    private func currentActivityState(isPausedOverride: Bool? = nil) -> RunActivityAttributes.ContentState {
+        RunActivityAttributes.ContentState(
+            elapsedSec: elapsedSeconds,
+            distanceMeters: distanceMeters,
+            currentPaceSecPerKm: currentPaceSecPerKm,
+            avgPaceSecPerKm: avgPaceSecPerKm,
+            splitCount: splits.count,
+            isPaused: isPausedOverride ?? (state == .paused)
+        )
     }
 
     func requestPermission() {
@@ -110,6 +122,14 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         startLocationUpdates()
         startTimer()
         saveIndoorSnapshot()
+        if let startedAt {
+            liveActivity.start(
+                isIndoor: indoor,
+                unitSystemRaw: UnitSystem.current.rawValue,
+                startedAt: startedAt,
+                state: currentActivityState(isPausedOverride: false)
+            )
+        }
         dlog("workout", "run recorder started indoor=\(indoor)")
     }
 
@@ -129,16 +149,19 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         configureBackgroundUpdates(enabled: false)
         stopTimer()
         saveIndoorSnapshot()
+        liveActivity.update(state: currentActivityState(isPausedOverride: true), force: true, now: now)
     }
 
     func resume() {
         guard state == .paused else { return }
-        activeSegmentStart = Date()
+        let now = Date()
+        activeSegmentStart = now
         lastPausedAt = nil
         state = .running
         startLocationUpdates()
         startTimer()
         saveIndoorSnapshot()
+        liveActivity.update(state: currentActivityState(isPausedOverride: false), force: true, now: now)
     }
 
     /// Pick up an indoor run that was in progress when the app was closed. The clock
@@ -164,10 +187,17 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         } else {
             state = .paused
         }
+        liveActivity.reconnectOrStart(
+            isIndoor: true,
+            unitSystemRaw: UnitSystem.current.rawValue,
+            startedAt: saved.startedAt,
+            state: currentActivityState()
+        )
         dlog("workout", "restored indoor run elapsed=\(Int(elapsedSeconds))s")
     }
 
     func discard() {
+        let finalState = currentActivityState(isPausedOverride: true)
         stopTimer()
         manager.stopUpdatingLocation()
         configureBackgroundUpdates(enabled: false)
@@ -187,6 +217,7 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         lastAcceptedLocation = nil
         lastElevationReference = nil
         recentWindow = []
+        liveActivity.end(finalState: finalState)
     }
 
     /// Read a typed treadmill distance, in the app's unit, as meters. Blank means the
@@ -274,7 +305,9 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         stopTimer()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self, self.state == .running, let seg = self.activeSegmentStart else { return }
-            self.elapsedSeconds = self.accumulatedActiveSeconds + Date().timeIntervalSince(seg)
+            let now = Date()
+            self.elapsedSeconds = self.accumulatedActiveSeconds + now.timeIntervalSince(seg)
+            self.liveActivity.update(state: self.currentActivityState(isPausedOverride: false), force: false, now: now)
         }
     }
 
@@ -319,6 +352,7 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard loc.horizontalAccuracy >= 0, loc.horizontalAccuracy <= 35 else { return }
         guard abs(loc.timestamp.timeIntervalSince(now)) < 15 else { return }
 
+        let previousSplitCount = splits.count
         let ts = loc.timestamp.timeIntervalSince1970
         if let prev = lastAcceptedLocation {
             let dt = loc.timestamp.timeIntervalSince(prev.timestamp)
@@ -376,6 +410,9 @@ final class RunRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 currentPaceSecPerKm = winTime / (winDist / 1000.0)
             }
         }
+
+        let splitAdded = splits.count > previousSplitCount
+        liveActivity.update(state: currentActivityState(isPausedOverride: false), force: splitAdded, now: now)
     }
 }
 
