@@ -32,6 +32,8 @@ Forked from Th0rgal's wonderful [open_health](https://github.com/Th0rgal/open_he
 cargo run --release -p oura-cli -- dashboard
 ```
 
+With [`just`](https://github.com/casey/just), run `just --list` for shortcuts (including `just ios-personal`, `just dashboard`, and `just test`).
+
 [Dashboard guide](dashboard/README.md) · [Algorithms](docs/algorithms/README.md) · [Architecture](docs/clients.md) · [macOS setup](docs/macos-setup.md)
 
 MIT licensed. See [LICENSE](LICENSE).

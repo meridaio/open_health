@@ -576,15 +576,19 @@ struct Night {
     /// (`sleep_period_information_2.breath`) — only windows it scored as sleep, since
     /// an awake breath rate is not the biomarker. One of the four Symptom Radar inputs.
     breath: Vec<f64>,
+    /// Gaps `(start_ds, end_ds)` strictly between constituent `bedtime_period`s when
+    /// [`normalize_bed_periods`] merged a split night across a mid-night awakening.
+    wake_gaps: Vec<(i64, i64)>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct BedPeriod {
     start_ds: i64,
     end_ds: i64,
     raw_start_ds: i64,
     raw_end_ds: i64,
     captured_unix: i64,
+    wake_gaps: Vec<(i64, i64)>,
 }
 
 const MAX_BED_BREAK_DS: i64 = 60 * 60 * 10;
@@ -1328,6 +1332,7 @@ fn beds_from_sleep_signal(
             raw_start_ds: run.start_ds,
             raw_end_ds: run.end_ds,
             captured_unix: run.captured_unix,
+            wake_gaps: Vec::new(),
         });
     }
 
@@ -1390,6 +1395,7 @@ fn beds_from_sleep_signal(
             raw_start_ds: asleep_from,
             raw_end_ds: asleep_to,
             captured_unix: end.1,
+            wake_gaps: Vec::new(),
         });
     }
     derived
@@ -1493,6 +1499,10 @@ fn normalize_bed_periods(
             && wall_gap_s >= -(MAX_BED_OVERLAP_DS as f64 / 10.0)
             && !awake_throughout(previous.end_ds, period.start_ds)
         {
+            if period.start_ds > previous.end_ds {
+                previous.wake_gaps.push((previous.end_ds, period.start_ds));
+            }
+            previous.wake_gaps.extend(period.wake_gaps);
             previous.end_ds = previous.end_ds.max(period.end_ds);
             previous.raw_start_ds = previous.raw_start_ds.min(period.raw_start_ds);
             previous.raw_end_ds = previous.raw_end_ds.max(period.raw_end_ds);
@@ -2034,6 +2044,7 @@ pub fn build_summary(
                             raw_start_ds: s,
                             raw_end_ds: e,
                             captured_unix: *cu,
+                            wake_gaps: Vec::new(),
                         }),
                     }
                 }
@@ -2157,6 +2168,7 @@ pub fn build_summary(
                 raw_start_ds: bed.raw_start_ds,
                 raw_end_ds: bed.raw_end_ds,
                 captured_unix: bed.captured_unix,
+                wake_gaps: bed.wake_gaps.clone(),
                 ..Default::default()
             };
             let key_cu = format!("{}:{}", bed.raw_start_ds, bed.captured_unix);
@@ -2339,7 +2351,14 @@ pub fn build_summary(
     // staging it replaces is kept as a reference, so the two can be compared.
     let mut staging_cache = open_staging::Cache::open(db);
     for (nt, streams) in nights.iter().zip(&staging_streams) {
-        let staged = staging_cache.stage(streams, nt.start_ds, nt.end_ds, nt.captured_unix, demo.age);
+        let staged = staging_cache.stage(
+            streams,
+            nt.start_ds,
+            nt.end_ds,
+            nt.captured_unix,
+            demo.age,
+            &nt.wake_gaps,
+        );
         if let Some(mut ours) = staged {
             let key = (nt.start_ds, nt.captured_unix);
             if let Some(oura) = hyps.get(&key).filter(|h| is_oura_staging(h["source"].as_str())) {
@@ -3248,6 +3267,7 @@ mod tests {
             raw_start_ds: start_ds,
             raw_end_ds: end_ds,
             captured_unix: 1,
+            wake_gaps: Vec::new(),
         }
     }
 
@@ -3462,12 +3482,13 @@ mod tests {
 
     #[test]
     fn brief_wake_does_not_split_one_night() {
-        let periods = vec![
-            bed(0, 5 * 3600 * 10),
-            bed(5 * 3600 * 10 + 7 * 60 * 10, 7 * 3600 * 10),
-        ];
+        let gap_start = 5 * 3600 * 10;
+        let gap_end = gap_start + 7 * 60 * 10;
+        let periods = vec![bed(0, gap_start), bed(gap_end, 7 * 3600 * 10)];
         let got = normalize_bed_periods(periods, &[], |ds, _| ds as f64 / 10.0);
-        assert_eq!(got, vec![bed(0, 7 * 3600 * 10)]);
+        let mut expected = bed(0, 7 * 3600 * 10);
+        expected.wake_gaps = vec![(gap_start, gap_end)];
+        assert_eq!(got, vec![expected]);
     }
 
     #[test]
@@ -3889,6 +3910,102 @@ mod tests {
         let keys: Vec<&String> = stored["nights"].as_object().unwrap().keys().collect();
         assert_eq!(keys.len(), 1, "{keys:?}");
         assert!(keys[0].starts_with(&format!("{start}:{end}:{cap}:")), "{keys:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_summary_marks_merged_bedtime_and_nocturnal_pause_gaps_as_wake() {
+        let dir = std::env::temp_dir().join(format!("oura-sum-wake-gaps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("night.db");
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(dir.join("open_sleep_cache.json"));
+        {
+            let _ = Store::open(&db).unwrap();
+        }
+        // 7.5 h night (900 epochs) with two 30-min (60-epoch) wake periods:
+        // - gap1 [240..300): split bedtime_period merged by normalize_bed_periods (Fix 1)
+        // - gap2 [540..600): in-bedtime nocturnal-recording pause across all sleep streams (Fix 2)
+        let epoch_ds = 300_i64;
+        let epochs = 900_usize;
+        let start = 100_000_i64;
+        let end = start + epochs as i64 * epoch_ds;
+        let cap = 1_785_086_400_i64;
+        let gap1 = 240..300;
+        let gap2 = 540..600;
+        let in_gap = |e: usize| gap1.contains(&e) || gap2.contains(&e);
+
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let mut seq = 0_i64;
+        let mut add = |tag: i64, name: &str, ds: i64, decoded: Value| {
+            seq += 1;
+            conn.execute(
+                "INSERT INTO events (serial, tag, name, ring_timestamp, body, decoded_json, captured_unix)
+                 VALUES ('S1', ?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![tag, name, ds, seq.to_le_bytes().to_vec(), decoded.to_string(), cap],
+            )
+            .unwrap();
+        };
+        conn.execute_batch("BEGIN").unwrap();
+        add(0x42, "time_sync", start - 100, json!({ "unix_time": cap - 40_000 }));
+        for e in 0..epochs {
+            if in_gap(e) {
+                continue;
+            }
+            let ep_start = start + e as i64 * epoch_ds;
+            let ep_end = ep_start + epoch_ds;
+            for p in 1..=5 {
+                let ms = 1000 + ((e + p as usize) % 5) as i64 * 8;
+                add(
+                    0x60,
+                    "ibi_and_amplitude_event",
+                    ep_start + p * 60,
+                    json!({ "ibi_ms": vec![ms; 6], "amplitude": vec![9; 6] }),
+                );
+            }
+            add(
+                0x72,
+                "sleep_acm_period",
+                ep_end,
+                json!({ "acm_mad": [0.4, 0.8, 0.3, 0.005, 0.01, 0.001] }),
+            );
+            add(0x75, "sleep_temp_event", ep_end, json!({ "temps_c": [36.2] }));
+        }
+        for block in (0..epochs).step_by(10) {
+            let block_end = (block + 10).min(epochs);
+            if (block..block_end).all(|e| !in_gap(e)) {
+                add(
+                    0x5d,
+                    "hrv_event",
+                    start + block_end as i64 * epoch_ds,
+                    json!({ "interval_min": 5, "rmssd_ms": [55.0], "hr_bpm": [58.0] }),
+                );
+            }
+        }
+        // Two split bedtime_periods separated by the 30-min gap1.
+        let b1_end = start + gap1.start as i64 * epoch_ds;
+        let b2_start = start + gap1.end as i64 * epoch_ds;
+        add(0x76, "bedtime_period", b1_end, json!({ "bedtime_start_ds": start, "bedtime_end_ds": b1_end }));
+        add(0x76, "bedtime_period", end, json!({ "bedtime_start_ds": b2_start, "bedtime_end_ds": end }));
+        conn.execute_batch("COMMIT").unwrap();
+        drop(conn);
+
+        let sum = build_summary(&db, 0i64, &NoModelRunner).unwrap();
+        let nights = sum["nights"].as_array().unwrap();
+        assert_eq!(nights.len(), 1);
+        let night = &nights[0];
+        assert_eq!(night["staging_source"], open_staging::SOURCE);
+        let stages: Vec<i64> = night["stages_full"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_i64().unwrap())
+            .collect();
+        assert_eq!(stages.len(), epochs);
+        assert!(stages[gap1.clone()].iter().all(|&c| c == 4), "merged bedtime gap must be Wake");
+        assert!(stages[gap2.clone()].iter().all(|&c| c == 4), "nocturnal-recording pause must be Wake");
+        assert!(night["metrics"]["waso_min"].as_f64().unwrap() >= 60.0);
+        assert!(night["metrics"]["long_awakenings"].as_u64().unwrap() >= 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
