@@ -67,15 +67,18 @@ struct StatStrip: View {
                 VStack(spacing: 5) {
                     Text(stat.name).font(Obs.prose(13)).foregroundStyle(Obs.muted)
                         .lineLimit(1).minimumScaleFactor(0.75)
-                    Text(stat.grade ?? "–").font(Obs.prose(30, .semibold))
-                        .foregroundStyle(Obs.grade(stat.grade))
-                    Text(stat.score.map { "\(Int($0))" } ?? " ")
-                        .font(Obs.mono(15, .medium)).foregroundStyle(Obs.ink)
+                    Text(stat.isPaused ? "–" : (stat.grade ?? "–")).font(Obs.prose(30, .semibold))
+                        .foregroundStyle(stat.isPaused ? Obs.muted : Obs.grade(stat.grade))
+                    Text(stat.isPaused ? "Paused" : (stat.score.map { "\(Int($0))" } ?? " "))
+                        .font(Obs.mono(stat.isPaused ? 11 : 15, .medium))
+                        .foregroundStyle(stat.isPaused ? Obs.bad : Obs.ink)
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
                             Capsule().fill(Obs.rule)
-                            Capsule().fill(Obs.grade(stat.grade))
-                                .frame(width: geo.size.width * (stat.score ?? 0) / 100)
+                            if !stat.isPaused {
+                                Capsule().fill(Obs.grade(stat.grade))
+                                    .frame(width: geo.size.width * (stat.score ?? 0) / 100)
+                            }
                         }
                     }
                     .frame(height: 3)
@@ -102,6 +105,29 @@ struct ReadinessView: View {
             Obs.canvas
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if let restMode = s.restMode, restMode.active {
+                        NavigationLink(value: AppRoute.restMode) {
+                            HStack(spacing: 10) {
+                                Image(systemName: "bed.double")
+                                    .foregroundStyle(Obs.bad)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Rest Mode active (\(restMode.current?.reasonLabel ?? "Rest"))")
+                                        .font(Obs.prose(14, .semibold))
+                                        .foregroundStyle(Obs.ink)
+                                    Text("Activity & Fitness paused · baselines protected")
+                                        .font(Obs.prose(12))
+                                        .foregroundStyle(Obs.muted)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Obs.trace)
+                            }
+                            .obsCard()
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                     if let day {
                         GradeHero(grade: day.grade, score: day.score, title: "Readiness",
                                   detail: day.date == s.readiness.last?.date
@@ -117,6 +143,21 @@ struct ReadinessView: View {
                             .font(Obs.prose(16)).foregroundStyle(Obs.ink2)
                             .padding(.horizontal, 8)
                     }
+                    if s.restMode?.active != true {
+                        NavigationLink(value: AppRoute.restMode) {
+                            HStack {
+                                ObsTag("rest mode", icon: "bed.double")
+                                Spacer()
+                                Text("Manage").font(Obs.prose(14)).foregroundStyle(Obs.muted)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Obs.trace)
+                            }
+                            .obsCard()
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                     if let resilience = s.resilience {
                         if resilience.available {
                             NavigationLink(value: AppRoute.resilience) {
@@ -130,6 +171,9 @@ struct ReadinessView: View {
                     }
                     if let radar = s.symptoms, radar.available {
                         IllnessCard(illness: radar).obsCard()
+                        if let restMode = s.restMode, restMode.suggest_rest_mode, !restMode.active {
+                            RestModePromptCard(reason: restMode.suggestion_reason, radarDate: radar.date)
+                        }
                     }
                     if let vo = s.fitness?.vo2max {
                         ObsStat(label: "VO₂max estimate", value: String(format: "%.1f ml/kg/min", vo)).obsCard()
@@ -182,18 +226,28 @@ struct ReadinessView: View {
         let history = s.readiness.filter { $0.date <= date }.suffix(7)
             .compactMap { $0.stat(stat.key)?.score }
         return HStack(spacing: 14) {
-            Text(stat.grade ?? "–").font(Obs.prose(32, .semibold)).foregroundStyle(Obs.grade(stat.grade))
+            Text(stat.isPaused ? "–" : (stat.grade ?? "–"))
+                .font(Obs.prose(32, .semibold))
+                .foregroundStyle(stat.isPaused ? Obs.muted : Obs.grade(stat.grade))
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 2) {
-                Text(stat.name).font(Obs.prose(17, .semibold)).foregroundStyle(Obs.ink)
+                HStack(spacing: 6) {
+                    Text(stat.name).font(Obs.prose(17, .semibold)).foregroundStyle(Obs.ink)
+                    if stat.isPaused {
+                        Text("Paused")
+                            .font(Obs.mono(11, .semibold))
+                            .foregroundStyle(Obs.bad)
+                    }
+                }
                 Text(stat.note ?? stat.missing).font(Obs.prose(14)).foregroundStyle(Obs.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if history.count > 1 {
+            if !stat.isPaused && history.count > 1 {
                 Sparkline(series: history, accent: Obs.grade(stat.grade)).frame(width: 52)
             }
-            Text(stat.score.map { "\(Int($0))" } ?? "").font(Obs.mono(18, .semibold)).foregroundStyle(Obs.ink)
+            Text(stat.isPaused ? "" : (stat.score.map { "\(Int($0))" } ?? ""))
+                .font(Obs.mono(18, .semibold)).foregroundStyle(Obs.ink)
                 .frame(minWidth: 26, alignment: .trailing)
             Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(Obs.trace)
                 .accessibilityHidden(true)

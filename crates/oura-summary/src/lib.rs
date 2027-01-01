@@ -13,10 +13,12 @@
 //! *render* it: web `dashboard/web/app.js`, iOS `apps/ios/OuraApp/OuraApp.swift`. See
 //! `docs/clients.md`.
 
+pub mod circadian;
 pub mod hourly_hr;
 pub mod open_staging;
 pub mod readiness;
 pub mod research_export;
+pub mod rest_mode;
 pub mod ring_time;
 pub mod sleep_score;
 pub mod stress;
@@ -387,9 +389,19 @@ const SLEEP_NEED_ROUND_S: f64 = 900.0;
 /// or extra-long nights are filtered out"), and the result is clamped to the
 /// 7–9 h band the app itself cites so chronic under-sleep can't ratify itself
 /// as a low need. Falls back to 8 h until 14 valid days exist.
+#[cfg(test)]
 fn sleep_need_s(asleep_by_day: &std::collections::BTreeMap<i64, i32>, day: i64) -> i32 {
+    sleep_need_s_with_rest(asleep_by_day, day, None)
+}
+
+fn sleep_need_s_with_rest(
+    asleep_by_day: &std::collections::BTreeMap<i64, i32>,
+    day: i64,
+    rest_schedule: Option<&rest_mode::RestSchedule>,
+) -> i32 {
     let mut vals: Vec<f64> = asleep_by_day
         .range(day - SLEEP_NEED_WINDOW_DAYS..day)
+        .filter(|(&d, _)| !rest_schedule.is_some_and(|s| s.is_rest_day(d)))
         .map(|(_, &s)| s as f64)
         .filter(|&s| s > 0.0)
         .collect();
@@ -416,20 +428,36 @@ fn sleep_need_s(asleep_by_day: &std::collections::BTreeMap<i64, i32>, day: i64) 
 
 /// Cumulative sleep debt in minutes as it stood on `day`, by the same rules as
 /// [`sleep_debt_summary`]. `None` without enough valid days in the window.
-fn sleep_debt_on(asleep_by_day: &std::collections::BTreeMap<i64, i32>, day: i64) -> Option<f64> {
+fn sleep_debt_on(
+    asleep_by_day: &std::collections::BTreeMap<i64, i32>,
+    day: i64,
+    rest_schedule: Option<&rest_mode::RestSchedule>,
+) -> Option<f64> {
     use oura_analysis::ported::sleep_debt::{sleep_debt, SleepDebtConfig};
     let range = (day - (SLEEP_DEBT_DAYS - 1)..=day).rev();
-    let actual: Vec<i32> =
-        range.clone().map(|d| asleep_by_day.get(&d).copied().unwrap_or(0)).collect();
-    let need: Vec<i32> = range.map(|d| sleep_need_s(asleep_by_day, d)).collect();
+    let actual: Vec<i32> = range
+        .clone()
+        .map(|d| asleep_by_day.get(&d).copied().unwrap_or(0))
+        .collect();
+    let need: Vec<i32> = range
+        .map(|d| sleep_need_s_with_rest(asleep_by_day, d, rest_schedule))
+        .collect();
     let debt = sleep_debt(&actual, &need, &SleepDebtConfig::default());
     debt.valid.then(|| debt.debt_s as f64 / 60.0)
+}
+
+#[cfg(test)]
+fn sleep_debt_summary(asleep_by_day: &std::collections::BTreeMap<i64, i32>) -> Value {
+    sleep_debt_summary_with_rest(asleep_by_day, None)
 }
 
 /// Android's sleep-debt screen works on calendar days, not individual sleep sessions:
 /// a main sleep and a nap ending on the same day both contribute to that day's total.
 /// Build the complete 14-day series here so every client renders the same result.
-fn sleep_debt_summary(asleep_by_day: &std::collections::BTreeMap<i64, i32>) -> Value {
+fn sleep_debt_summary_with_rest(
+    asleep_by_day: &std::collections::BTreeMap<i64, i32>,
+    rest_schedule: Option<&rest_mode::RestSchedule>,
+) -> Value {
     use oura_analysis::ported::sleep_debt::{sleep_debt, SleepDebtConfig};
 
     let Some(&anchor) = asleep_by_day.keys().next_back() else {
@@ -450,7 +478,9 @@ fn sleep_debt_summary(asleep_by_day: &std::collections::BTreeMap<i64, i32>) -> V
             .clone()
             .map(|d| asleep_by_day.get(&d).copied().unwrap_or(0))
             .collect();
-        let need = range.map(|d| sleep_need_s(asleep_by_day, d)).collect();
+        let need = range
+            .map(|d| sleep_need_s_with_rest(asleep_by_day, d, rest_schedule))
+            .collect();
         (actual, need)
     };
 
@@ -458,7 +488,7 @@ fn sleep_debt_summary(asleep_by_day: &std::collections::BTreeMap<i64, i32>) -> V
         let (actual, need) = window(day);
         let debt = sleep_debt(&actual, &need, &SleepDebtConfig::default());
         let total = asleep_by_day.get(&day).copied();
-        let need_s = sleep_need_s(asleep_by_day, day);
+        let need_s = sleep_need_s_with_rest(asleep_by_day, day, rest_schedule);
         let valid_days = actual.iter().filter(|&&s| s > 0).count();
         let (y, m, d) = civil(day);
         days.push(json!({
@@ -494,7 +524,7 @@ fn sleep_debt_summary(asleep_by_day: &std::collections::BTreeMap<i64, i32>) -> V
         "debt_min": debt_min,
         "recent_shortfall_min": recent_shortfall_min,
         "valid": debt.valid,
-        "need_h": (sleep_need_s(asleep_by_day, anchor) as f64 / 3600.0 * 100.0).round() / 100.0,
+        "need_h": (sleep_need_s_with_rest(asleep_by_day, anchor, rest_schedule) as f64 / 3600.0 * 100.0).round() / 100.0,
         "valid_days": valid_days,
         "window_days": SLEEP_DEBT_DAYS,
         "state": state,
@@ -1962,6 +1992,8 @@ pub fn build_summary(
     });
     let db = db_abs.as_path();
     let demo = read_profile(db);
+    let rest_schedule = rest_mode::RestSchedule::from_db(db);
+    let rest_opt = (!rest_schedule.is_empty()).then_some(&rest_schedule);
     let _ = Store::migrate_if_writable(db);
     let store = Store::open_read_only(db).context("opening DB")?;
     let events = store.decoded_events().context("reading events")?;
@@ -2376,8 +2408,9 @@ pub fn build_summary(
     let mut asleep_by_day: std::collections::BTreeMap<i64, i32> = Default::default();
     let mut incomplete_sleep_days = std::collections::BTreeSet::new();
     let mut mornings: std::collections::BTreeMap<i64, readiness::Morning> = Default::default();
-    // (wake date, biomarkers) per night, oldest first — the Symptom Radar input.
-    let mut nightly_biomarkers: Vec<(String, symptoms::NightBiomarkers)> = Vec::new();
+    // (wake date, is_rest_day, biomarkers) per night, oldest first — the Symptom Radar input.
+    let mut nightly_biomarkers: Vec<(String, bool, symptoms::NightBiomarkers)> = Vec::new();
+    let mut circadian_nights: Vec<circadian::NightTiming> = Vec::new();
     // Causal personal baselines for the sleep score's physiology component: for each
     // main sleep (>= MIN_BASELINE_SLEEP_DS), only strictly preceding main-sleep nights
     // (`end_unix <= start_unix`) in resolved chronological order may contribute. Naps
@@ -2595,11 +2628,12 @@ pub fn build_summary(
         night_json["stages_t0_unix"] = json!(stages_t0_unix);
         night_json["staging_confidence_pct"] = hyp.map_or(Value::Null, |h| h["confidence_pct"].clone());
         night_json["staging_reference"] = hyp.map_or(Value::Null, |h| h["reference"].clone());
+        let night_wake_day = (end_unix as i64 + offset_seconds(tz)).div_euclid(86_400);
+        let night_is_rest = rest_schedule.is_rest_day(night_wake_day);
         if is_main_sleep {
             // The longest sleep of a morning speaks for the day, as it does in both clients.
-            let wake_day = (end_unix as i64 + offset_seconds(tz)).div_euclid(86_400);
             let in_bed_s = (nt.end_ds - nt.start_ds) as f64 / 10.0;
-            let entry = mornings.entry(wake_day).or_default();
+            let entry = mornings.entry(night_wake_day).or_default();
             if in_bed_s > entry.in_bed_s {
                 *entry = readiness::Morning {
                     in_bed_s,
@@ -2609,17 +2643,32 @@ pub fn build_summary(
                     skin_temp: nightly_skin_temp(&nt.temp),
                 };
             }
-            if let Some(lowest) = raw_lowest_hr {
-                prior_main_rhr.push((end_unix, lowest));
-            }
-            if let Some(hrv_mean) = raw_mean_hrv {
-                prior_main_hrv.push((end_unix, hrv_mean));
+            if !night_is_rest {
+                if let Some(lowest) = raw_lowest_hr {
+                    prior_main_rhr.push((end_unix, lowest));
+                }
+                if let Some(hrv_mean) = raw_mean_hrv {
+                    prior_main_hrv.push((end_unix, hrv_mean));
+                }
             }
         }
+        circadian_nights.push(circadian::NightTiming {
+            wake_day: night_wake_day,
+            wake_ymd: ymd_label(end_unix, tz),
+            start_unix,
+            end_unix,
+            temp_t_unix: nt
+                .temp_t
+                .iter()
+                .map(|&(ds, c)| (unix_s_at(ds, nt.captured_unix), c))
+                .collect(),
+            is_rest_day: night_is_rest,
+        });
         nights_json.push(night_json);
         if let Some(day) = wake_ymd.clone() {
             nightly_biomarkers.push((
                 day,
+                night_is_rest,
                 symptoms::NightBiomarkers {
                     skin_temp: nightly_skin_temp(&nt.temp),
                     lowest_hr: night_rhr,
@@ -2632,15 +2681,19 @@ pub fn build_summary(
     nights_json.reverse();
 
     asleep_by_day.retain(|day, _| !incomplete_sleep_days.contains(day));
-    let sleep_debt = sleep_debt_summary(&asleep_by_day);
+    let sleep_debt = sleep_debt_summary_with_rest(&asleep_by_day, rest_opt);
 
     // Symptom signs for the most recent night, judged against the nights before it.
     // `nights` is oldest-first, so the last entry is tonight and everything before it
-    // is the baseline — tonight is deliberately excluded from its own comparison.
+    // is the baseline — tonight and Rest Mode nights are excluded from comparison so
+    // an ongoing illness cannot raise its own baseline.
     let symptoms = match nightly_biomarkers.split_last() {
-        Some(((date, tonight), history)) => {
-            let history: Vec<symptoms::NightBiomarkers> =
-                history.iter().map(|(_, marks)| *marks).collect();
+        Some(((date, _, tonight), history)) => {
+            let history: Vec<symptoms::NightBiomarkers> = history
+                .iter()
+                .filter(|(_, is_rest, _)| !*is_rest)
+                .map(|(_, _, marks)| *marks)
+                .collect();
             symptoms::symptom_signs(*tonight, &history, date)
         }
         None => Value::Null,
@@ -2787,9 +2840,10 @@ pub fn build_summary(
     let readiness = readiness::days(&readiness::Inputs {
         mornings: &mornings,
         movement: &movement,
-        debt_min: &|day| sleep_debt_on(&asleep_by_day, day),
+        debt_min: &|day| sleep_debt_on(&asleep_by_day, day, rest_opt),
         age: demo.age,
         female: demo.sex == 'F',
+        rest_schedule: rest_opt,
     });
 
     let sleep_windows: Vec<(f64, f64)> = nights
@@ -2808,8 +2862,37 @@ pub fn build_summary(
         green_beats: &all_green_beats,
         met_by_utc_min: &met_by_utc_min,
         mornings: &mornings,
-        debt_min: &|day| sleep_debt_on(&asleep_by_day, day),
+        debt_min: &|day| sleep_debt_on(&asleep_by_day, day, rest_opt),
+        rest_schedule: rest_opt,
     });
+
+    let current_debt_min = asleep_by_day
+        .keys()
+        .next_back()
+        .and_then(|&anchor| sleep_debt_on(&asleep_by_day, anchor, rest_opt));
+    let current_need_h = sleep_debt["need_h"]
+        .as_f64()
+        .unwrap_or(SLEEP_NEED_DEFAULT_H);
+    let circadian_json = circadian::build(&circadian::Inputs {
+        tz,
+        nights: &circadian_nights,
+        all_sleep_windows: &sleep_windows,
+        sleep_debt_min: current_debt_min,
+        sleep_need_h: current_need_h,
+    });
+    let radar_for_rest = illness
+        .as_ref()
+        .filter(|v| v["available"].as_bool() == Some(true))
+        .or_else(|| (!symptoms.is_null()).then_some(&symptoms));
+    let excluded_days_count = mornings
+        .keys()
+        .filter(|&&d| rest_schedule.is_rest_day(d))
+        .count();
+    let rest_mode_json = rest_schedule.to_summary_json(
+        rest_mode::today_day_idx(tz),
+        radar_for_rest,
+        excluded_days_count,
+    );
 
     let hrv_by_night: Vec<Option<f64>> = nights.iter().map(|n| mean(&n.rmssd)).collect();
     let rhr_by_night: Vec<Option<f64>> = nights
@@ -3087,6 +3170,10 @@ pub fn build_summary(
         "sleep_debt": sleep_debt,
         // Graded stats per morning, oldest first. See `readiness`.
         "readiness": readiness,
+        // Rest / Illness / Travel Mode state, history, and Symptom Radar suggestion.
+        "rest_mode": rest_mode_json,
+        // Sleep Regularity Index (SRI), social jetlag, skin-temp nadir, and bedtime window.
+        "circadian": circadian_json,
         // Open, on-device Daytime Stress and 14-day Resilience. See `stress`.
         "stress": stress_out.stress,
         "resilience": stress_out.resilience,
@@ -3445,6 +3532,28 @@ mod tests {
         let short: std::collections::BTreeMap<i64, i32> =
             (100..120).map(|d| (d, 5 * 3600)).collect(); // chronic 5 h sleeper
         assert_eq!(sleep_need_s(&short, 120), 7 * 3600); // clamped to the 7 h floor
+    }
+
+    #[test]
+    fn sleep_need_excludes_rest_mode_days() {
+        let mut sleep = std::collections::BTreeMap::new();
+        for day in 100..116 {
+            // Alternating 7h 15m / 7h 45m -> mean 7h 30m (27000s), IQR = 1800s -> upper fence = 30600s.
+            sleep.insert(day, if day % 2 == 0 { 26100 } else { 27900 });
+        }
+        // Eight sick nights sleeping 9h (32400s) push Q3 upward and slip past the IQR fence without Rest Mode.
+        for day in 116..124 {
+            sleep.insert(day, 32400);
+        }
+        let sched = rest_mode::RestSchedule::from_periods(vec![rest_mode::RestPeriod {
+            id: "sick-sleep".into(),
+            start_day: rest_mode::format_day(116),
+            end_day: Some(rest_mode::format_day(123)),
+            reason: "sick".into(),
+            note: None,
+        }]);
+        assert_eq!(sleep_need_s_with_rest(&sleep, 124, Some(&sched)), 27000);
+        assert!(sleep_need_s(&sleep, 124) > 27000);
     }
 
     #[test]

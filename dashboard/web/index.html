@@ -32,6 +32,10 @@
           <span class="ic" style="--i:url(/icons/drop.svg)"></span>
           <span>Blood</span>
         </a>
+        <button id="rest-btn" class="action" title="Manage Rest Mode">
+          <span class="ic" style="--i:url(/icons/moon.svg)"></span>
+          <span id="rest-btn-label">Rest</span>
+        </button>
         <button id="profile-btn" class="action icon-only" title="Edit your details" aria-label="Edit profile">
           <span class="ic" style="--i:url(/icons/user.svg)"></span>
         </button>
@@ -42,6 +46,8 @@
       <span id="brief-label" class="brief-label">Latest interpretation</span>
       <p id="digest" class="digest skeleton skeleton-text">&nbsp;</p>
     </section>
+
+    <section class="rest-banner" id="rest-banner" aria-label="Rest Mode status" hidden></section>
 
     <section class="panel readiness" id="readiness-panel" aria-label="Readiness" hidden></section>
 
@@ -80,6 +86,13 @@
             <div id="spo2" class="spo2-body"><div class="skeleton skeleton-block"></div></div>
           </section>
         </div>
+
+        <section class="panel" id="circadian-panel" hidden>
+          <div class="panel-head">
+            <h2><span class="ic" style="--i:url(/icons/moon.svg)"></span>Circadian &amp; regularity</h2>
+          </div>
+          <div id="circadian" class="circadian"></div>
+        </section>
       </div>
 
       <aside class="dashboard-side">
@@ -173,6 +186,42 @@
         <button type="button" id="profile-cancel" class="btn-text">Cancel</button>
         <button type="submit" id="profile-save" class="btn-primary">Save</button>
       </div>
+    </form>
+  </dialog>
+
+  <!-- rest mode manager -->
+  <dialog id="rest-dialog" class="dialog rest-dialog">
+    <form id="rest-form" method="dialog">
+      <h3>Rest Mode</h3>
+      <p class="dialog-sub">Pause Activity and Fitness penalties while sick, injured, traveling, or recovering, and exclude those days from your personal baselines. Your real measurements remain visible.</p>
+      <div class="field-row">
+        <div class="field">
+          <label for="rm-start">Start date</label>
+          <input id="rm-start" name="start_day" type="date" required />
+        </div>
+        <div class="field">
+          <label for="rm-end">End date (optional)</label>
+          <input id="rm-end" name="end_day" type="date" />
+        </div>
+      </div>
+      <div class="field">
+        <label for="rm-reason">Reason</label>
+        <select id="rm-reason" name="reason">
+          <option value="sick">Sick</option>
+          <option value="injured">Injured</option>
+          <option value="travel">Travel</option>
+          <option value="rest">Rest</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="rm-note">Note (optional)</label>
+        <input id="rm-note" name="note" type="text" maxlength="500" placeholder="e.g. cold symptoms, red-eye flight" />
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="rest-cancel" class="btn-text">Close</button>
+        <button type="submit" id="rest-save" class="btn-primary">Save period</button>
+      </div>
+      <div id="rest-history" class="rm-history"></div>
     </form>
   </dialog>
 

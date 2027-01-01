@@ -424,6 +424,58 @@ pub fn add_research_marker(db_path: String, label: String) -> Result<f64, SyncEr
     Ok(now)
 }
 
+/// Read the current Rest Mode state and history (`rest_mode.json` beside `db_path`).
+#[uniffi::export]
+pub fn rest_mode_json(db_path: String, tz_offset: i64) -> String {
+    oura_summary::rest_mode::status_json(std::path::Path::new(&db_path), tz_offset as f64)
+        .to_string()
+}
+
+/// Start (or backfill with `end_day`) a Rest Mode period persisted beside `db_path`.
+/// Returns the created/updated period as a JSON string.
+#[uniffi::export]
+pub fn start_rest_mode(
+    db_path: String,
+    start_day: String,
+    end_day: Option<String>,
+    reason: String,
+    note: Option<String>,
+) -> Result<String, SyncError> {
+    oura_summary::rest_mode::start_rest_period(
+        std::path::Path::new(&db_path),
+        &start_day,
+        end_day.as_deref(),
+        &reason,
+        note.as_deref(),
+    )
+    .map(|p| p.to_json().to_string())
+    .map_err(|e| SyncError::Failed(e.to_string()))
+}
+
+/// End an ongoing (or specified `id`) Rest Mode period on `end_day` (inclusive `YYYY-MM-DD`).
+/// Returns the updated period as a JSON string.
+#[uniffi::export]
+pub fn end_rest_mode(
+    db_path: String,
+    id: Option<String>,
+    end_day: String,
+) -> Result<String, SyncError> {
+    oura_summary::rest_mode::end_rest_period(
+        std::path::Path::new(&db_path),
+        id.as_deref(),
+        &end_day,
+    )
+    .map(|p| p.to_json().to_string())
+    .map_err(|e| SyncError::Failed(e.to_string()))
+}
+
+/// Delete a Rest Mode period by `id`. Returns `true` if a record was removed.
+#[uniffi::export]
+pub fn delete_rest_mode(db_path: String, id: String) -> Result<bool, SyncError> {
+    oura_summary::rest_mode::delete_rest_period(std::path::Path::new(&db_path), &id)
+        .map_err(|e| SyncError::Failed(e.to_string()))
+}
+
 /// A live sync session bound to a connected ring: Swift creates it with a writer,
 /// feeds inbound BLE frames via `push_frame`, then awaits `sync`.
 #[derive(uniffi::Object)]
@@ -1439,5 +1491,36 @@ mod raw_event_tests {
             .unwrap()
             .iter()
             .any(|s| s.contains("daytime_hr status skipped")));
+    }
+
+    #[test]
+    fn rest_mode_ffi_round_trips_through_sidecar_json() {
+        let dir = std::env::temp_dir().join(format!("oura-core-rest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("oura.db");
+        let db_str = db.to_string_lossy().into_owned();
+
+        let created_raw = start_rest_mode(
+            db_str.clone(),
+            "2026-12-30".into(),
+            None,
+            "sick".into(),
+            Some("cold".into()),
+        )
+        .unwrap();
+        let created: serde_json::Value = serde_json::from_str(&created_raw).unwrap();
+        let id = created["id"].as_str().unwrap().to_string();
+        assert_eq!(created["reason"], "sick");
+
+        let state_raw = rest_mode_json(db_str.clone(), 0);
+        let state: serde_json::Value = serde_json::from_str(&state_raw).unwrap();
+        assert_eq!(state["history"].as_array().unwrap().len(), 1);
+
+        let ended_raw = end_rest_mode(db_str.clone(), Some(id.clone()), "2026-12-31".into()).unwrap();
+        let ended: serde_json::Value = serde_json::from_str(&ended_raw).unwrap();
+        assert_eq!(ended["end_day"], "2026-12-31");
+
+        assert!(delete_rest_mode(db_str, id).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

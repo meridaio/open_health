@@ -17,9 +17,15 @@ struct HomeView: View {
                 if let error = s.error {
                     Text(error).font(Obs.prose(15)).foregroundStyle(Obs.ink2).padding(.horizontal, 8)
                 } else {
+                    if let restMode = s.restMode, restMode.active {
+                        RestModeBanner(restMode: restMode, onManage: { open(.restMode) })
+                    }
                     readiness
                     if let radar = s.symptoms, radar.available, radar.trafficLight != "NO_SIGNS" {
                         IllnessCard(illness: radar).obsCard()
+                        if let restMode = s.restMode, restMode.suggest_rest_mode, !restMode.active {
+                            RestModePromptCard(reason: restMode.suggestion_reason, radarDate: radar.date)
+                        }
                     }
                     if let day = s.days.first {
                         if let night = s.night(forDay: day) { nightCard(night, day) }
@@ -28,6 +34,9 @@ struct HomeView: View {
                         if s.stress != nil {
                             DaytimeStressHomeCard(summary: s, day: day, open: open)
                         }
+                    }
+                    if let circadian = s.circadian {
+                        CircadianHomeCard(circadian: circadian, open: open)
                     }
                     if let resilience = s.resilience, resilience.available {
                         ResilienceHomeCard(resilience: resilience, open: open)
