@@ -35,6 +35,8 @@ If you intentionally do only one client, say so and note it in the "Known gaps" 
 
 ## Building / running
 
+- Task runner: run `just` to list recipes (common ones: `just ios-personal`, `just ios-test`,
+  `just dashboard`, `just test`).
 - Web dashboard: `oura dashboard` (see `dashboard/README.md`).
 - iOS (simulator): `apps/ios/OuraApp/build_run.sh`. Your own iPhone:
   `apps/ios/PERSONAL_BUILD.md`. TestFlight: `apps/ios/TESTFLIGHT.md`.

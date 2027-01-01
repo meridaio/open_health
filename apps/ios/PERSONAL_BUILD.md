@@ -8,6 +8,15 @@ This guide builds the **zero-cloud** iOS app from this fork onto your iPhone usi
 - Rust (`rustup`) with iOS targets (`aarch64-apple-ios`, `aarch64-apple-ios-sim`)
 - `xcodegen` (`brew install xcodegen`)
 
+## Quick start with `just`
+
+Optionally set `PERSONAL_TEAM_ID` and `PERSONAL_BUNDLE_ID` in a gitignored `.env` at the repo root (or pass them inline as `PERSONAL_TEAM_ID=YOUR_10_CHAR_TEAM_ID just ios-personal`):
+
+```bash
+just ios-personal ios-open   # build OuraCore.xcframework, generate OuraApp.xcodeproj, open in Xcode
+just ios-test                # run unit tests on an iOS Simulator
+```
+
 ## 1. Build the Rust `OuraCore.xcframework`
 
 From the repository root on your Mac:
