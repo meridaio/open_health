@@ -19,8 +19,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use oura_summary::{
-    bedtime_overrides_path, feature_modes_path, profile_path, write_bedtime_override, ModelInputs,
-    ModelOutputs, ModelRunner,
+    bedtime_overrides_path, feature_modes_path, profile_path, rest_mode, write_bedtime_override,
+    ModelInputs, ModelOutputs, ModelRunner,
 };
 // Re-exported so `dashboard::Demographics` (main.rs) and the profile/feature
 // handlers keep working after the summary logic moved into `oura-summary`.
@@ -294,11 +294,12 @@ fn build_summary(db: &Path, tz: f64) -> Result<Value> {
 struct SummaryCache {
     db: PathBuf,
     tz: f64,
-    token: CacheToken, // (db, profile.json, feature_modes.json, bedtime_overrides.json) mtimes
+    token: CacheToken, // (db, profile.json, feature_modes.json, bedtime_overrides.json, rest_mode.json) mtimes
     value: Arc<Value>,
 }
 
 type CacheToken = (
+    Option<SystemTime>,
     Option<SystemTime>,
     Option<SystemTime>,
     Option<SystemTime>,
@@ -309,13 +310,15 @@ type CacheToken = (
 /// mtimes of every input the summary depends on plus the store decoder version — any
 /// change rebuilds it. Covers a sync (oura.db), a profile edit (profile.json), a
 /// feature toggle (feature_modes.json), a manual bedtime adjustment
-/// (bedtime_overrides.json), and historical decode migrations.
+/// (bedtime_overrides.json), Rest Mode periods (rest_mode.json), and historical
+/// decode migrations.
 fn summary_token(db: &Path) -> CacheToken {
     (
         mtime(db),
         mtime(&profile_path(db)),
         mtime(&feature_modes_path(db)),
         mtime(&bedtime_overrides_path(db)),
+        mtime(&rest_mode::rest_mode_path(db)),
         oura_store::storage::DECODER_VERSION,
     )
 }
@@ -571,6 +574,9 @@ async fn handle(
         ("POST", "/api/profile")
             | ("POST", "/api/research-marker")
             | ("POST", "/api/bedtime")
+            | ("POST", "/api/rest-mode")
+            | ("POST", "/api/rest-mode/end")
+            | ("POST", "/api/rest-mode/delete")
             | ("POST", "/api/sync")
             | ("POST", "/api/live-hr")
             | ("POST", "/api/feature")
@@ -866,6 +872,78 @@ async fn handle(
             };
             match write_bedtime_override(&db, raw_start_ds, captured_unix, start_ds, end_ds) {
                 Ok(v) => json_resp(&mut sock, &v).await,
+                Err(e) => {
+                    json_resp(&mut sock, &json!({ "ok": false, "error": e.to_string() })).await
+                }
+            }
+        }
+        ("GET", "/api/rest-mode") => {
+            json_resp(&mut sock, &rest_mode::status_json(&db, effective_tz)).await
+        }
+        ("POST", "/api/rest-mode") => {
+            let req =
+                serde_json::from_str::<Value>(body.trim_end_matches('\0')).unwrap_or(Value::Null);
+            let default_today = rest_mode::format_day(rest_mode::today_day_idx(effective_tz));
+            let start_day = req["start_day"].as_str().unwrap_or(&default_today);
+            let end_day = req["end_day"].as_str();
+            let reason = req["reason"].as_str().unwrap_or("rest");
+            let note = req["note"].as_str();
+            match rest_mode::start_rest_period(&db, start_day, end_day, reason, note) {
+                Ok(period) => {
+                    json_resp(
+                        &mut sock,
+                        &json!({
+                            "ok": true,
+                            "period": period.to_json(),
+                            "rest_mode": rest_mode::status_json(&db, effective_tz),
+                        }),
+                    )
+                    .await
+                }
+                Err(e) => {
+                    json_resp(&mut sock, &json!({ "ok": false, "error": e.to_string() })).await
+                }
+            }
+        }
+        ("POST", "/api/rest-mode/end") => {
+            let req =
+                serde_json::from_str::<Value>(body.trim_end_matches('\0')).unwrap_or(Value::Null);
+            let default_today = rest_mode::format_day(rest_mode::today_day_idx(effective_tz));
+            let id = req["id"].as_str();
+            let end_day = req["end_day"].as_str().unwrap_or(&default_today);
+            match rest_mode::end_rest_period(&db, id, end_day) {
+                Ok(period) => {
+                    json_resp(
+                        &mut sock,
+                        &json!({
+                            "ok": true,
+                            "period": period.to_json(),
+                            "rest_mode": rest_mode::status_json(&db, effective_tz),
+                        }),
+                    )
+                    .await
+                }
+                Err(e) => {
+                    json_resp(&mut sock, &json!({ "ok": false, "error": e.to_string() })).await
+                }
+            }
+        }
+        ("POST", "/api/rest-mode/delete") => {
+            let req =
+                serde_json::from_str::<Value>(body.trim_end_matches('\0')).unwrap_or(Value::Null);
+            let id = req["id"].as_str().unwrap_or("");
+            match rest_mode::delete_rest_period(&db, id) {
+                Ok(deleted) => {
+                    json_resp(
+                        &mut sock,
+                        &json!({
+                            "ok": true,
+                            "deleted": deleted,
+                            "rest_mode": rest_mode::status_json(&db, effective_tz),
+                        }),
+                    )
+                    .await
+                }
                 Err(e) => {
                     json_resp(&mut sock, &json!({ "ok": false, "error": e.to_string() })).await
                 }

@@ -37,6 +37,8 @@ metric there once and both clients receive it in the JSON.
 | Feature | Web (`app.js`) | iOS (`OuraApp.swift`) | Data (JSON key) | Model |
 | --- | --- | --- | --- | --- |
 | **Readiness and its five graded stats**, with the last seven mornings | `renderReadiness` | `GradeHero`, `StatStrip` (HomeView.swift), `ReadinessView` (Readiness.swift) | `readiness` | — |
+| **Rest Mode** (illness / injury / travel / rest periods, baseline protection, paused Activity/Fitness grades, Symptom Radar prompt) | `renderRestMode`, `openRestDialog`, `renderIllness` prompt | `RestModeBanner`, `RestModePromptCard`, `RestModeControlsView` (`CircadianView.swift`), `ProfileSettingsView` | `rest_mode` | — (open Rust, `rest_mode.rs`) |
+| **Circadian & Sleep Regularity (SRI)** (5-min SRI score/grade, 14-night schedule chart, social jetlag, skin-temp nadir $T_{\min}$, adaptive bedtime window) | `renderCircadian`, `openCircadianDialog` | `CircadianHomeCard`, `CircadianDetailView`, `SleepScheduleChart` (`CircadianView.swift`) | `circadian` | — (open Rust, `circadian.rs`) |
 | **Daytime stress** (awake sedentary HRV timeline + 4-zone breakdown) | `dayCard` strip, `openDayPage`→`stressSection` | `DaytimeStressHomeCard`, `DaytimeStressDetailView`, `DaytimeStressSection` (`StressView.swift`) | `stress` | — (open Rust, `stress.rs`) |
 | **Resilience** (14-day daytime strain vs. overnight recovery, tiers + grade + trend) | `renderResilience` | `ResilienceHomeCard`, `ResilienceCard`, `ResilienceDetailView` (`StressView.swift`) | `resilience` | — (open Rust, `stress.rs`) |
 | Digest headline | `load()` digest | `HomeView` digest | `digest` | — |

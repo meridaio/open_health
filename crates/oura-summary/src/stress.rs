@@ -136,6 +136,8 @@ pub struct Inputs<'a> {
     pub mornings: &'a BTreeMap<i64, Morning>,
     /// 14-day sleep debt in minutes on a given wake day, if known.
     pub debt_min: &'a dyn Fn(i64) -> Option<f64>,
+    /// Optional Rest Mode schedule: excludes rest days from daytime/nocturnal baselines.
+    pub rest_schedule: Option<&'a crate::rest_mode::RestSchedule>,
 }
 
 /// Computed Daytime Stress + Resilience payloads ready for `build_summary()`.
@@ -410,12 +412,16 @@ pub fn build(inputs: &Inputs) -> Outputs {
         entry.2 += 1;
     }
 
+    let is_rest = |day: i64| inputs.rest_schedule.is_some_and(|s| s.is_rest_day(day));
+
     // Also include per-night HRV means from `mornings` for nocturnal baseline when `hrv_samples`
-    // is absent or already summarized in `mornings`.
+    // is absent or already summarized in `mornings`. Rest Mode nights are excluded so illness or
+    // travel does not distort the wearer's baseline.
     let nocturnal_baseline_on = |day: i64| -> Option<f64> {
         let from_mornings: Vec<f64> = inputs
             .mornings
             .range(day - BASELINE_WINDOW_DAYS + 1..=day)
+            .filter(|(&d, _)| !is_rest(d))
             .filter_map(|(_, m)| m.hrv_ms)
             .filter(|v| (MIN_RMSSD_MS..=MAX_RMSSD_MS).contains(v))
             .collect();
@@ -424,6 +430,7 @@ pub fn build(inputs: &Inputs) -> Outputs {
         }
         let from_samples: Vec<f64> = nocturnal_hrv_by_day
             .range(day - BASELINE_WINDOW_DAYS + 1..=day)
+            .filter(|(&d, _)| !is_rest(d))
             .flat_map(|(_, vals)| vals.iter().copied())
             .collect();
         if !from_samples.is_empty() {
@@ -431,8 +438,9 @@ pub fn build(inputs: &Inputs) -> Outputs {
         }
         let all_mornings: Vec<f64> = inputs
             .mornings
-            .values()
-            .filter_map(|m| m.hrv_ms)
+            .iter()
+            .filter(|(&d, _)| !is_rest(d))
+            .filter_map(|(_, m)| m.hrv_ms)
             .filter(|v| (MIN_RMSSD_MS..=MAX_RMSSD_MS).contains(v))
             .collect();
         crate::median_of(&all_mornings)
@@ -478,6 +486,7 @@ pub fn build(inputs: &Inputs) -> Outputs {
     for (&day, day_samples) in &sedentary_by_day {
         let trailing_daytime: Vec<f64> = sedentary_by_day
             .range(day - BASELINE_WINDOW_DAYS + 1..=day)
+            .filter(|(&d, _)| !is_rest(d))
             .flat_map(|(_, list)| list.iter().map(|&(_, r, _)| r))
             .collect();
         let night_base = nocturnal_baseline_on(day);
@@ -680,10 +689,13 @@ fn nighttime_axis(inputs: &Inputs, day: i64) -> Option<NighttimeAxis> {
     }
 
     // 60-day personal baselines (prefer strictly prior nights; include window when history is short).
+    // Rest Mode nights are excluded so illness or travel does not shift personal baselines.
+    let is_rest = |d: i64| inputs.rest_schedule.is_some_and(|s| s.is_rest_day(d));
     let baseline_values = |pick: fn(&Morning) -> Option<f64>| -> Vec<f64> {
         let prior: Vec<f64> = inputs
             .mornings
             .range(day - NIGHT_BASELINE_WINDOW_DAYS..day)
+            .filter(|(&d, _)| !is_rest(d))
             .filter_map(|(_, m)| pick(m))
             .collect();
         if prior.len() >= MIN_RESILIENCE_DAYS {
@@ -692,6 +704,7 @@ fn nighttime_axis(inputs: &Inputs, day: i64) -> Option<NighttimeAxis> {
             inputs
                 .mornings
                 .range(day - NIGHT_BASELINE_WINDOW_DAYS + 1..=day)
+                .filter(|(&d, _)| !is_rest(d))
                 .filter_map(|(_, m)| pick(m))
                 .collect()
         }
@@ -1050,6 +1063,7 @@ mod tests {
             met_by_utc_min: &met,
             mornings: &mornings,
             debt_min: &|_| None,
+            rest_schedule: None,
         });
 
         assert!(out.has_daytime_data);
@@ -1097,6 +1111,7 @@ mod tests {
             met_by_utc_min: &BTreeMap::new(),
             mornings: &mornings,
             debt_min: &|_| None,
+            rest_schedule: None,
         });
 
         let day = &out.stress["daily"]["2026-09-13"];
@@ -1129,6 +1144,7 @@ mod tests {
             met_by_utc_min: &BTreeMap::new(),
             mornings: &mornings,
             debt_min: &|_| Some(30.0),
+            rest_schedule: None,
         });
         assert!(!early.resilience_available);
         assert_eq!(early.resilience["status"], "building");
@@ -1155,6 +1171,7 @@ mod tests {
             met_by_utc_min: &BTreeMap::new(),
             mornings: &mornings,
             debt_min: &|_| Some(30.0),
+            rest_schedule: None,
         });
         assert!(provisional.resilience_available);
         assert_eq!(provisional.resilience["status"], "provisional");
@@ -1180,6 +1197,7 @@ mod tests {
             met_by_utc_min: &BTreeMap::new(),
             mornings: &mornings,
             debt_min: &|_| Some(20.0),
+            rest_schedule: None,
         });
         assert!(full.resilience_available);
         assert_eq!(full.resilience["status"], "ready");
@@ -1214,5 +1232,48 @@ mod tests {
         // Walked backwards: 950 (quality 1), 900 (skipped), 1000 (quality 1)
         assert_eq!(beats[0].1, 950.0);
         assert_eq!(beats[1].1, 1000.0);
+    }
+
+    #[test]
+    fn rest_mode_excludes_days_from_stress_and_resilience_baselines() {
+        let mut mornings = BTreeMap::new();
+        let mut hrv_samples = Vec::new();
+        for d in 0..14 {
+            let sick = (7..=11).contains(&d);
+            mornings.insert(
+                DAY0_IDX + d,
+                Morning {
+                    in_bed_s: 8.0 * 3600.0,
+                    sleep_score: Some(85.0),
+                    hrv_ms: Some(if sick { 18.0 } else { 58.0 }),
+                    lowest_hr: Some(if sick { 72.0 } else { 51.0 }),
+                    skin_temp: Some(35.0),
+                },
+            );
+            let base = DAY0_UNIX + d as f64 * 86_400.0 + 11.0 * 3600.0;
+            for s in 0..8 {
+                let val = if sick { 18.0 } else { 50.0 };
+                hrv_samples.push((base + s as f64 * 300.0, val));
+            }
+        }
+        let sched = crate::rest_mode::RestSchedule::from_periods(vec![crate::rest_mode::RestPeriod {
+            id: "sick".into(),
+            start_day: format_day(DAY0_IDX + 7),
+            end_day: Some(format_day(DAY0_IDX + 11)),
+            reason: "sick".into(),
+            note: None,
+        }]);
+        let protected = build(&Inputs {
+            tz: 0.0,
+            sleep_windows: &[],
+            hrv_samples: &hrv_samples,
+            green_beats: &[],
+            met_by_utc_min: &BTreeMap::new(),
+            mornings: &mornings,
+            debt_min: &|_| Some(0.0),
+            rest_schedule: Some(&sched),
+        });
+        assert_eq!(protected.stress["baseline_hrv_ms"], 50.0);
+        assert_eq!(protected.stress["night_baseline_hrv_ms"], 58.0);
     }
 }

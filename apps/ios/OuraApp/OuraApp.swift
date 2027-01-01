@@ -701,6 +701,8 @@ enum AppRoute: Hashable {
     case readiness
     case stress(String)
     case resilience
+    case circadian
+    case restMode
 }
 
 enum AppTab: Hashable { case today, sleep, workouts, ring }
@@ -896,6 +898,14 @@ struct RootView: View {
             } else {
                 loadingDestination
             }
+        case .circadian:
+            if let circadian = s?.circadian {
+                CircadianDetailView(circadian: circadian)
+            } else {
+                loadingDestination
+            }
+        case .restMode:
+            RestModeControlsView(initial: s?.restMode, onChanged: refreshDerivedData)
         }
     }
 

@@ -78,12 +78,19 @@ pub struct Inputs<'a> {
     pub debt_min: &'a dyn Fn(i64) -> Option<f64>,
     pub age: f64,
     pub female: bool,
+    /// Optional Rest Mode schedule: excludes rest days from baselines and pauses
+    /// activity/fitness grade penalties on rest mornings.
+    pub rest_schedule: Option<&'a crate::rest_mode::RestSchedule>,
 }
 
 struct Stat {
     key: &'static str,
     score: f64,
     note: String,
+}
+
+fn is_rest_day(inputs: &Inputs, day: i64) -> bool {
+    inputs.rest_schedule.is_some_and(|s| s.is_rest_day(day))
 }
 
 fn average(values: &[f64]) -> Option<f64> {
@@ -119,8 +126,15 @@ fn rest(debt_min: f64) -> Stat {
 /// A night at your own baseline scores 85, the bottom of an A.
 fn recovery(inputs: &Inputs, day: i64) -> Option<Stat> {
     let tonight = inputs.mornings.get(&day)?;
+    // Exclude Rest Mode nights from the rolling personal baseline so illness or travel
+    // does not distort recovery expectations, while still grading tonight honestly.
     let prior = |pick: fn(&Morning) -> Option<f64>| -> Vec<f64> {
-        inputs.mornings.range(day - RECOVERY_WINDOW_DAYS..day).filter_map(|(_, m)| pick(m)).collect()
+        inputs
+            .mornings
+            .range(day - RECOVERY_WINDOW_DAYS..day)
+            .filter(|(&d, _)| !is_rest_day(inputs, d))
+            .filter_map(|(_, m)| pick(m))
+            .collect()
     };
     let mut parts: Vec<(f64, f64)> = Vec::new(); // (score, weight)
     let mut notes: Vec<String> = Vec::new();
@@ -176,6 +190,7 @@ fn activity(inputs: &Inputs, day: i64) -> Option<Stat> {
     let usual: Vec<f64> = inputs
         .movement
         .range(day - 1 - TREND_DAYS..day - 1)
+        .filter(|(&d, _)| !is_rest_day(inputs, d))
         .map(|(_, m)| m)
         .filter(worn)
         .map(|m| m.active_kcal)
@@ -194,12 +209,16 @@ fn activity(inputs: &Inputs, day: i64) -> Option<Stat> {
 }
 
 fn fitness(inputs: &Inputs, day: i64) -> Option<Stat> {
-    let heart: Vec<f64> =
-        inputs.mornings.range(day - TREND_DAYS + 1..=day).filter_map(|(_, m)| m.lowest_hr).collect();
+    let heart: Vec<f64> = inputs
+        .mornings
+        .range(day - TREND_DAYS + 1..=day)
+        .filter(|(&d, _)| !is_rest_day(inputs, d))
+        .filter_map(|(_, m)| m.lowest_hr)
+        .collect();
     let minutes: Vec<f64> = inputs
         .movement
         .range(day - TREND_DAYS..day)
-        .filter(|(_, m)| m.worn_min >= MIN_WORN_MIN)
+        .filter(|(&d, m)| !is_rest_day(inputs, d) && m.worn_min >= MIN_WORN_MIN)
         .map(|(_, m)| m.active_min)
         .collect();
     if heart.len() < TREND_MIN_DAYS || minutes.len() < TREND_MIN_DAYS {
@@ -229,33 +248,69 @@ pub fn days(inputs: &Inputs) -> Value {
     };
     let mut out = Vec::new();
     for (&day, morning) in inputs.mornings.range(latest - HISTORY_DAYS + 1..=latest) {
-        let stats = [
-            ("sleep", morning.sleep_score.map(|score| Stat {
-                key: "sleep",
-                score,
-                note: "Last night's sleep score".into(),
-            })),
-            ("rest", (inputs.debt_min)(day).map(rest)),
-            ("recovery", recovery(inputs, day)),
-            ("activity", activity(inputs, day)),
-            ("fitness", fitness(inputs, day)),
+        let rest_period = inputs.rest_schedule.and_then(|s| s.active_period_on(day));
+        let in_rest = rest_period.is_some();
+        let paused_note = rest_period
+            .map(|p| format!("Paused during Rest Mode ({})", p.reason_label()));
+
+        let stats: [(&str, Option<Stat>, bool); 5] = [
+            (
+                "sleep",
+                morning.sleep_score.map(|score| Stat {
+                    key: "sleep",
+                    score,
+                    note: "Last night's sleep score".into(),
+                }),
+                false,
+            ),
+            ("rest", (inputs.debt_min)(day).map(rest), false),
+            ("recovery", recovery(inputs, day), false),
+            (
+                "activity",
+                if in_rest { None } else { activity(inputs, day) },
+                in_rest,
+            ),
+            (
+                "fitness",
+                if in_rest { None } else { fitness(inputs, day) },
+                in_rest,
+            ),
         ];
         // Average the rounded scores: it is what someone checking the sum would do.
-        let scores: Vec<f64> = stats.iter().filter_map(|(_, s)| s.as_ref()).map(|s| s.score.round()).collect();
+        let scores: Vec<f64> = stats
+            .iter()
+            .filter_map(|(_, s, _)| s.as_ref())
+            .map(|s| s.score.round())
+            .collect();
         let night_known = stats[0].1.is_some() || stats[2].1.is_some();
-        let total = average(&scores).filter(|_| night_known && scores.len() >= MIN_STATS).map(f64::round);
+        // During Rest Mode activity/fitness are excused, so allow 2+ remaining stats
+        // (e.g. Sleep + Recovery) to keep Readiness transparent while resting.
+        let min_stats = if in_rest { 2 } else { MIN_STATS };
+        let total = average(&scores)
+            .filter(|_| night_known && scores.len() >= min_stats)
+            .map(f64::round);
         let (y, m, d) = crate::civil(day);
         out.push(json!({
             "date": format!("{y:04}-{m:02}-{d:02}"),
             "score": total,
             "grade": total.map(grade),
+            "rest_mode": in_rest,
+            "rest_reason": rest_period.map(|p| p.reason.as_str()),
             "stats": stats
                 .iter()
-                .map(|(key, stat)| match stat {
+                .map(|(key, stat, paused)| match stat {
                     Some(s) => json!({
-                        "key": s.key, "score": s.score.round(), "grade": grade(s.score), "note": s.note,
+                        "key": s.key, "score": s.score.round(), "grade": grade(s.score),
+                        "note": s.note, "paused": false,
                     }),
-                    None => json!({ "key": key, "score": null, "grade": null, "note": null }),
+                    None if *paused => json!({
+                        "key": key, "score": null, "grade": null,
+                        "note": paused_note.as_deref().unwrap_or("Paused during Rest Mode"),
+                        "paused": true,
+                    }),
+                    None => json!({
+                        "key": key, "score": null, "grade": null, "note": null, "paused": false,
+                    }),
                 })
                 .collect::<Vec<_>>(),
         }));
@@ -287,7 +342,14 @@ mod tests {
     }
 
     fn run(mornings: &BTreeMap<i64, Morning>, movement: &BTreeMap<i64, Movement>, debt: Option<f64>) -> Value {
-        days(&Inputs { mornings, movement, debt_min: &|_| debt, age: 40.0, female: false })
+        days(&Inputs {
+            mornings,
+            movement,
+            debt_min: &|_| debt,
+            age: 40.0,
+            female: false,
+            rest_schedule: None,
+        })
     }
 
     fn stat(days: &Value, key: &str) -> Value {
@@ -355,5 +417,81 @@ mod tests {
         assert!(out[0]["score"].is_null() && out[0]["grade"].is_null());
         assert_eq!(stat(&out, "sleep")["grade"], "A");
         assert_eq!(run(&BTreeMap::new(), &BTreeMap::new(), None), json!([]));
+    }
+
+    #[test]
+    fn rest_mode_pauses_activity_and_fitness_without_hiding_recovery() {
+        let (mornings, mut movement) = steady();
+        // Almost no steps yesterday (would normally crater Activity).
+        movement.insert(129, Movement { steps: 400.0, active_kcal: 20.0, worn_min: 1300, active_min: 0.0 });
+        let sched = crate::rest_mode::RestSchedule::from_periods(vec![crate::rest_mode::RestPeriod {
+            id: "r1".into(),
+            start_day: crate::rest_mode::format_day(130),
+            end_day: None,
+            reason: "sick".into(),
+            note: None,
+        }]);
+        let out = days(&Inputs {
+            mornings: &mornings,
+            movement: &movement,
+            debt_min: &|_| Some(60.0),
+            age: 40.0,
+            female: false,
+            rest_schedule: Some(&sched),
+        });
+        let last = out.as_array().unwrap().last().unwrap();
+        assert_eq!(last["rest_mode"], true);
+        assert_eq!(last["rest_reason"], "sick");
+        let act = stat(&out, "activity");
+        let fit = stat(&out, "fitness");
+        assert_eq!(act["paused"], true);
+        assert!(act["score"].is_null());
+        assert!(act["note"].as_str().unwrap().contains("Sick"));
+        assert_eq!(fit["paused"], true);
+        assert!(fit["score"].is_null());
+        // Sleep, Rest, and Recovery stay graded transparently and drive the average.
+        let rec = stat(&out, "recovery");
+        assert_eq!(rec["paused"], false);
+        assert!(rec["score"].as_f64().is_some());
+        let expected_avg = ((stat(&out, "sleep")["score"].as_f64().unwrap()
+            + stat(&out, "rest")["score"].as_f64().unwrap()
+            + rec["score"].as_f64().unwrap())
+            / 3.0)
+            .round();
+        assert_eq!(last["score"].as_f64().unwrap(), expected_avg);
+    }
+
+    #[test]
+    fn rest_mode_excludes_sick_days_from_recovery_baseline() {
+        let (mut mornings, movement) = steady();
+        // Days 120..=125 had severe fever / low HRV, marked as Rest Mode.
+        for d in 120..=125 {
+            let m = mornings.get_mut(&d).unwrap();
+            m.hrv_ms = Some(20.0);
+            m.lowest_hr = Some(72.0);
+            m.skin_temp = Some(37.2);
+        }
+        let sched = crate::rest_mode::RestSchedule::from_periods(vec![crate::rest_mode::RestPeriod {
+            id: "sick1".into(),
+            start_day: crate::rest_mode::format_day(120),
+            end_day: Some(crate::rest_mode::format_day(125)),
+            reason: "sick".into(),
+            note: None,
+        }]);
+        let protected = days(&Inputs {
+            mornings: &mornings,
+            movement: &movement,
+            debt_min: &|_| None,
+            age: 40.0,
+            female: false,
+            rest_schedule: Some(&sched),
+        });
+        let unprotected = run(&mornings, &movement, None);
+        let p_note = stat(&protected, "recovery")["note"].as_str().unwrap().to_string();
+        let u_note = stat(&unprotected, "recovery")["note"].as_str().unwrap().to_string();
+        // Protected baseline stays anchored around 50 ms HRV and 52 bpm RHR instead of being dragged down/up.
+        assert!(p_note.contains("usually 50"), "protected note: {p_note}");
+        assert!(p_note.contains("usually 52"), "protected note: {p_note}");
+        assert!(!u_note.contains("usually 50"), "unprotected note should drift: {u_note}");
     }
 }

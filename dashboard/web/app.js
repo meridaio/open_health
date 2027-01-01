@@ -166,25 +166,33 @@ function renderReadiness(d, picked = null) {
   box.hidden = !day;
   if (!day) return;
   box.innerHTML = "";
+  const restTag = day.rest_mode ? ` <span class="rd-paused-tag">Rest Mode</span>` : "";
   const hero = el("div", "rd-hero", `${gradeHtml(day.grade)}<div><div class="rd-score">${day.score ?? ""}</div>` +
-    `<h2>Readiness</h2><div class="rd-date">${esc(dayTitle(day.date))}</div></div>`);
+    `<h2>Readiness</h2><div class="rd-date">${esc(dayTitle(day.date))}${restTag}</div></div>`);
   const stats = el("div", "rd-stats");
-  day.stats.forEach((s) => stats.append(el("div", "rd-stat",
-    `${gradeHtml(s.grade)}<div class="rd-text"><div class="rd-name">${STAT_LABELS[s.key] || esc(s.key)}<span>${s.score ?? ""}</span></div>` +
-    `<div class="rd-note">${esc(s.note || STAT_MISSING[s.key] || "")}</div></div>`)));
+  day.stats.forEach((s) => {
+    const paused = !!s.paused;
+    const tag = paused ? `<span class="rd-paused-tag">Paused</span>` : "";
+    const row = el("div", paused ? "rd-stat is-paused" : "rd-stat",
+      `${gradeHtml(paused ? null : s.grade)}<div class="rd-text"><div class="rd-name">${STAT_LABELS[s.key] || esc(s.key)}${tag}<span>${paused ? "" : (s.score ?? "")}</span></div>` +
+      `<div class="rd-note">${esc(s.note || STAT_MISSING[s.key] || "")}</div></div>`);
+    stats.append(row);
+  });
   const week = el("div", "rd-week");
   days.slice(-7).forEach((x) => {
     const [y, m, dd] = x.date.split("-").map(Number);
     const b = el("button", "rd-day", `<span>${WD[new Date(y, m - 1, dd).getDay()]}</span>${gradeHtml(x.grade)}<span>${x.score ?? "&nbsp;"}</span>`);
     b.type = "button";
     b.setAttribute("aria-pressed", String(x === day));
-    b.setAttribute("aria-label", `${dayTitle(x.date)}, ${x.score == null ? "no grade" : `grade ${x.grade}, ${x.score}`}`);
+    b.setAttribute("aria-label", `${dayTitle(x.date)}, ${x.score == null ? "no grade" : `grade ${x.grade}, ${x.score}`}${x.rest_mode ? ", Rest Mode" : ""}`);
     b.addEventListener("click", () => renderReadiness(d, x.date));
     week.append(b);
   });
-  const foot = el("p", "rd-legend", day.score == null
-    ? "Readiness needs last night and at least three stats."
-    : "Readiness is the average of the stats. S 95 and up · A 85 to 94 · B 75 to 84 · C below 75");
+  const foot = el("p", "rd-legend", day.rest_mode
+    ? "Rest Mode active: Activity and Fitness penalties are paused and baselines are protected."
+    : day.score == null
+      ? "Readiness needs last night and at least three stats."
+      : "Readiness is the average of the stats. S 95 and up · A 85 to 94 · B 75 to 84 · C below 75");
   box.append(hero, stats, week, foot);
 }
 
@@ -647,8 +655,336 @@ function renderIllness(d) {
     }
     box.append(list);
   }
+  if (d.rest_mode && d.rest_mode.suggest_rest_mode && !d.rest_mode.active) {
+    const prompt = el("div", "il-suggest");
+    prompt.append(el("p", null, esc(d.rest_mode.suggestion_reason || "Enable Rest Mode to pause activity penalties and protect your baselines.")));
+    const btn = el("button", "rb-btn primary", "Enable Rest Mode");
+    btn.type = "button";
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      await quickStartRestMode("sick", `Symptom Radar (${ill.date || todayLocalYmd()})`);
+      btn.disabled = false;
+    });
+    prompt.append(btn);
+    box.append(prompt);
+  }
   const basis = fromModel ? `Oura's illness model · ${daysWithData} of 30 days` : `Compared with your own baseline · ${daysWithData} nights`;
   box.append(el("div", "il-foot", `${basis} · ${esc(ill.date)}`));
+}
+
+// ── rest mode (iOS: CircadianView.swift) ─────────────────────────────────────
+const REST_REASON_LABEL = { sick: "Sick", injured: "Injured", travel: "Travel", rest: "Rest" };
+let LAST_REST_MODE = null;
+const todayLocalYmd = () => {
+  const dt = new Date();
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+};
+
+async function quickStartRestMode(reason, note = "") {
+  try {
+    const r = await postDash("/api/rest-mode", { start_day: todayLocalYmd(), reason, note });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) {
+      toast(j.error || "Couldn't enable Rest Mode.", "error");
+      return;
+    }
+    toast(`Rest Mode enabled (${REST_REASON_LABEL[reason] || "Rest"}).`, "ok");
+    await load();
+  } catch {
+    toast("Couldn't reach the local server.", "error");
+  }
+}
+
+async function endRestPeriodById(id) {
+  try {
+    const r = await postDash("/api/rest-mode/end", { id: id || undefined, end_day: todayLocalYmd() });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) {
+      toast(j.error || "Couldn't end Rest Mode.", "error");
+      return;
+    }
+    toast("Rest Mode ended.", "ok");
+    await load();
+    if ($("rest-dialog") && $("rest-dialog").open) renderRestHistory(LAST_REST_MODE);
+  } catch {
+    toast("Couldn't reach the local server.", "error");
+  }
+}
+
+async function deleteRestPeriodById(id) {
+  try {
+    const r = await postDash("/api/rest-mode/delete", { id });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) {
+      toast(j.error || "Couldn't delete rest period.", "error");
+      return;
+    }
+    toast("Rest period deleted.", "ok");
+    await load();
+    if ($("rest-dialog") && $("rest-dialog").open) renderRestHistory(LAST_REST_MODE);
+  } catch {
+    toast("Couldn't reach the local server.", "error");
+  }
+}
+
+function renderRestMode(d) {
+  const rm = d.rest_mode || null;
+  LAST_REST_MODE = rm;
+  const btn = $("rest-btn");
+  const btnLabel = $("rest-btn-label");
+  if (btn && btnLabel) {
+    btn.classList.toggle("rest-active", !!(rm && rm.active));
+    btnLabel.textContent = rm && rm.active ? "Resting" : "Rest";
+  }
+  const banner = $("rest-banner");
+  if (!banner) return;
+  if (!rm || !rm.active || !rm.current) {
+    banner.hidden = true;
+    banner.innerHTML = "";
+    return;
+  }
+  const cur = rm.current;
+  banner.hidden = false;
+  banner.innerHTML = "";
+  const body = el("div", "rb-body");
+  const label = REST_REASON_LABEL[cur.reason] || "Rest";
+  body.append(el("div", "rb-head",
+    `<span class="rb-title">Rest Mode active</span>` +
+    `${pill(label, "warn").outerHTML}` +
+    `<span class="rb-meta">Since ${esc(cur.start_day)}</span>`));
+  const copyText = cur.note
+    ? `${cur.note} · Activity & Fitness penalties paused; baselines protected.`
+    : "Activity & Fitness penalties are paused and your personal baselines are protected. Raw readings stay visible.";
+  body.append(el("div", "rb-copy", esc(copyText)));
+  const actions = el("div", "rb-actions");
+  const endBtn = el("button", "rb-btn primary", "End Rest Mode");
+  endBtn.type = "button";
+  endBtn.addEventListener("click", () => endRestPeriodById(cur.id));
+  const manageBtn = el("button", "rb-btn", "Manage");
+  manageBtn.type = "button";
+  manageBtn.addEventListener("click", openRestDialog);
+  actions.append(endBtn, manageBtn);
+  banner.append(body, actions);
+}
+
+function renderRestHistory(rm) {
+  const box = $("rest-history");
+  if (!box) return;
+  const history = (rm && rm.history) || [];
+  box.innerHTML = `<div class="rm-history-title">History</div>`;
+  if (!history.length) {
+    box.append(el("div", "rm-empty", "No rest periods logged yet."));
+    return;
+  }
+  history.forEach((p) => {
+    const item = el("div", "rm-item");
+    const info = el("div", "rm-item-info");
+    const ongoing = !p.end_day;
+    info.append(el("div", "rm-item-top",
+      `<span>${esc(REST_REASON_LABEL[p.reason] || p.reason)}</span>` +
+      (ongoing ? pill("Active", "warn").outerHTML : "") +
+      `<span class="rm-item-dates">${esc(p.start_day)} → ${ongoing ? "ongoing" : esc(p.end_day)}</span>`));
+    if (p.note) info.append(el("div", "rm-item-note", esc(p.note)));
+    const acts = el("div", "rm-item-actions");
+    if (ongoing) {
+      const eb = el("button", "rb-btn", "End");
+      eb.type = "button";
+      eb.addEventListener("click", () => endRestPeriodById(p.id));
+      acts.append(eb);
+    }
+    const db = el("button", "rb-btn", "Delete");
+    db.type = "button";
+    db.addEventListener("click", () => deleteRestPeriodById(p.id));
+    acts.append(db);
+    item.append(info, acts);
+    box.append(item);
+  });
+}
+
+function openRestDialog() {
+  const dlg = $("rest-dialog");
+  if (!dlg) return;
+  $("rm-start").value = todayLocalYmd();
+  $("rm-end").value = "";
+  $("rm-reason").value = "sick";
+  $("rm-note").value = "";
+  renderRestHistory(LAST_REST_MODE);
+  dlg.showModal();
+}
+
+async function saveRestPeriod(e) {
+  e.preventDefault();
+  const payload = {
+    start_day: $("rm-start").value,
+    end_day: $("rm-end").value || null,
+    reason: $("rm-reason").value,
+    note: $("rm-note").value.trim() || null,
+  };
+  $("rest-save").disabled = true;
+  try {
+    const r = await postDash("/api/rest-mode", payload);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) {
+      toast(j.error || "Couldn't save rest period.", "error");
+      return;
+    }
+    toast("Rest period saved.", "ok");
+    $("rm-end").value = "";
+    $("rm-note").value = "";
+    await load();
+    renderRestHistory(LAST_REST_MODE);
+  } catch {
+    toast("Couldn't reach the local server.", "error");
+  } finally {
+    $("rest-save").disabled = false;
+  }
+}
+
+// ── circadian & sleep regularity (iOS: CircadianView.swift) ─────────────────
+function formatSignedMin(v) {
+  if (v == null || Number.isNaN(v)) return "—";
+  const r = Math.round(v);
+  if (r === 0) return "0m";
+  return `${r > 0 ? "+" : "−"}${Math.abs(r)}m`;
+}
+
+function circadianBarsSvg(c, compact = false) {
+  const rows = (c && c.schedule) || [];
+  if (!rows.length) return "";
+  const axisMin = 20, axisMax = 34; // 20:00 → 10:00 (expands cleanly if needed)
+  let lo = axisMin, hi = axisMax;
+  rows.forEach((r) => {
+    if (r.start_hour != null) lo = Math.min(lo, Math.floor(r.start_hour));
+    if (r.end_hour != null) hi = Math.max(hi, Math.ceil(r.end_hour));
+  });
+  lo = Math.max(12, lo);
+  hi = Math.min(40, Math.max(lo + 8, hi));
+  const span = hi - lo;
+  const w = 640, rowH = compact ? 7 : 16, gap = compact ? 3 : 5, padTop = 6, padBot = compact ? 4 : 20;
+  const labelW = compact ? 0 : 48;
+  const plotW = w - labelW;
+  const h = padTop + rows.length * (rowH + gap) + padBot;
+  const xOf = (hr) => labelW + Math.min(1, Math.max(0, (hr - lo) / span)) * plotW;
+
+  let midLine = "";
+  const midMin = c.consistency && c.consistency.midpoint_min;
+  if (midMin != null) {
+    let mh = midMin / 60;
+    if (mh < 12) mh += 24;
+    if (mh >= lo && mh <= hi) {
+      const mx = xOf(mh).toFixed(1);
+      midLine = `<line x1="${mx}" y1="0" x2="${mx}" y2="${(h - padBot).toFixed(1)}" stroke="var(--accent)" stroke-dasharray="3 3" stroke-width="1.2" opacity="0.7"/>`;
+    }
+  }
+
+  let grid = "";
+  for (let hr = Math.ceil(lo / 4) * 4; hr <= hi; hr += 4) {
+    const gx = xOf(hr).toFixed(1);
+    grid += `<line x1="${gx}" y1="0" x2="${gx}" y2="${(h - padBot).toFixed(1)}" stroke="var(--line)" stroke-width="1"/>`;
+    if (!compact) {
+      const lbl = `${String(((hr % 24) + 24) % 24).padStart(2, "0")}:00`;
+      grid += `<text x="${gx}" y="${(h - 4).toFixed(1)}" text-anchor="middle" font-size="10" fill="var(--faint)" font-family="var(--mono)">${lbl}</text>`;
+    }
+  }
+
+  const bars = rows.map((r, i) => {
+    const y = padTop + i * (rowH + gap);
+    const x1 = xOf(r.start_hour ?? lo);
+    const x2 = xOf(r.end_hour ?? (r.start_hour ?? lo));
+    const bw = Math.max(3, x2 - x1);
+    const fill = r.is_rest_day
+      ? "var(--warn)"
+      : r.is_weekend
+        ? "var(--rem)"
+        : "var(--deep)";
+    const op = r.is_rest_day ? "0.48" : "0.86";
+    const lbl = compact ? "" : `<text x="0" y="${(y + rowH * 0.78).toFixed(1)}" font-size="10" fill="var(--muted)" font-family="var(--mono)">${esc((r.date || "").slice(5))}</text>`;
+    const title = `${esc(r.date)}: ${esc(r.start_hm)}–${esc(r.end_hm)} (${r.duration_h}h)${r.is_weekend ? " · weekend" : ""}${r.is_rest_day ? " · rest" : ""}`;
+    return `${lbl}<rect x="${x1.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${rowH}" rx="${(rowH / 2).toFixed(1)}" fill="${fill}" opacity="${op}"><title>${title}</title></rect>`;
+  }).join("");
+
+  const axisHtml = compact
+    ? `<div class="circ-axis"><span>${String(((lo % 24) + 24) % 24).padStart(2, "0")}:00</span><span>${String(((Math.round((lo + hi) / 2) % 24) + 24) % 24).padStart(2, "0")}:00</span><span>${String(((hi % 24) + 24) % 24).padStart(2, "0")}:00</span></div>`
+    : "";
+  return `<svg class="circ-bars-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="14-night sleep schedule consistency">${grid}${midLine}${bars}</svg>${axisHtml}`;
+}
+
+function openCircadianDialog(c) {
+  let dlg = $("circadian-dialog");
+  if (!dlg) {
+    dlg = el("dialog", "dialog circ-dialog");
+    dlg.id = "circadian-dialog";
+    document.body.append(dlg);
+    dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  }
+  const sri = c.sri || {}, con = c.consistency || {}, nadir = c.temp_nadir || {}, bw = c.bedtime_window || {};
+  const sriScores = (sri.history || []).map((p) => p.score).filter((x) => x != null);
+  const nadirMins = (nadir.history || []).map((p) => p.minute_of_day).filter((x) => x != null)
+    .map((m) => (m < 720 ? m + 1440 : m));
+  const kv = (k, v, s = "") => `<div class="circ-kv"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div>${s ? `<div class="s">${esc(s)}</div>` : ""}</div>`;
+  dlg.innerHTML = `<form method="dialog">
+    <div class="sd-detail-head">
+      <div><h3>Circadian &amp; regularity</h3><div class="dialog-sub">Rolling ${c.window_days || 14}-day window · ${c.nights_count || 0} nights</div></div>
+      <button class="dd-close" aria-label="Close">×</button>
+    </div>
+    <div class="circ-dialog-grid">
+      ${kv("Sleep Regularity Index", sri.available ? `${Math.round(sri.score)} / 100 (${sri.grade})` : `${sri.pairs ?? 0} of ${sri.min_pairs ?? 5} pairs`, "24h same-state probability (5-min epochs)")}
+      ${kv("Adaptive bedtime", bw.available ? `${bw.start_hm}–${bw.end_hm}` : "—", bw.available ? `Target wake ${bw.target_wake_hm}` : "Needs 3 nights")}
+      ${kv("Circular midpoint", con.available ? con.midpoint_hm : "—", con.available ? `Bed ±${con.bedtime_sd_min}m · Wake ±${con.wake_sd_min}m` : "Needs 3 nights")}
+      ${kv("Social jetlag", con.social_jetlag_min != null ? formatSignedMin(con.social_jetlag_min) : "—", con.weekday_midpoint_hm && con.weekend_midpoint_hm ? `Wkday ${con.weekday_midpoint_hm} · Wkend ${con.weekend_midpoint_hm}` : "Needs ≥2 weekday & ≥2 weekend nights")}
+    </div>
+    ${bw.reason ? `<p class="circ-note">${esc(bw.reason)}</p>` : ""}
+    <div class="circ-section">
+      <h4>Sleep schedule consistency (${(c.schedule || []).length} nights)</h4>
+      ${circadianBarsSvg(c, false)}
+      <p class="circ-note">Dark blue = weekday · purple = weekend (Fri/Sat night) · amber = Rest Mode · dashed line = habitual midpoint.</p>
+    </div>
+    ${sriScores.length > 1 ? `<div class="circ-section"><h4>SRI 14-day trend</h4><div class="circ-spark">${sparkline(sriScores)}</div></div>` : ""}
+    <div class="circ-section">
+      <h4>Nocturnal skin-temperature nadir (T<sub>min</sub>)</h4>
+      <div class="circ-dialog-grid">
+        ${kv("Median Tmin time", nadir.available ? nadir.median_hm : "—", `${nadir.valid_nights ?? 0} valid nights`)}
+        ${kv("14-day drift", nadir.drift_min != null ? formatSignedMin(nadir.drift_min) : "—", nadir.drift_min != null ? (nadir.drift_min > 0 ? "Later than earlier half" : nadir.drift_min < 0 ? "Earlier than earlier half" : "Stable") : "Needs ≥4 nights")}
+      </div>
+      ${nadirMins.length > 1 ? `<div class="circ-spark">${sparkline(nadirMins)}</div>` : ""}
+      <p class="circ-note">${esc(nadir.note || "")}</p>
+    </div>
+  </form>`;
+  dlg.showModal();
+}
+
+function renderCircadian(d) {
+  const panel = $("circadian-panel");
+  const box = $("circadian");
+  if (!panel || !box) return;
+  const c = d.circadian;
+  panel.hidden = !c;
+  if (!c) return;
+  box.innerHTML = "";
+  const sri = c.sri || {}, con = c.consistency || {}, nadir = c.temp_nadir || {}, bw = c.bedtime_window || {};
+  const card = el("div", "circ-card");
+
+  const top = el("div", "circ-top");
+  const hero = el("div", "circ-hero",
+    `${gradeHtml(sri.available ? sri.grade : null)}` +
+    `<div><div class="circ-title">Regularity (SRI)</div>` +
+    `<div class="circ-score">${sri.available ? `${Math.round(sri.score)} / 100` : `${sri.pairs ?? 0} of ${sri.min_pairs ?? 5} pairs`}</div>` +
+    `<div class="circ-sub">${sri.available ? `${sri.pairs} consecutive day pairs` : "Needs 5 consecutive night pairs"}</div></div>`);
+  const metrics = el("div", "circ-metrics",
+    `<div class="circ-kv"><div class="k">Bedtime window</div><div class="v">${bw.available ? `${esc(bw.start_hm)}–${esc(bw.end_hm)}` : "—"}</div><div class="s">${bw.debt_shift_min ? `−${bw.debt_shift_min}m for debt` : "Habitual rhythm"}</div></div>` +
+    `<div class="circ-kv"><div class="k">Social jetlag</div><div class="v">${con.social_jetlag_min != null ? esc(formatSignedMin(con.social_jetlag_min)) : "—"}</div><div class="s">${con.available ? `Mid ${esc(con.midpoint_hm)}` : "Building"}</div></div>` +
+    `<div class="circ-kv"><div class="k">Temp nadir T<sub>min</sub></div><div class="v">${nadir.available ? esc(nadir.median_hm) : "—"}</div><div class="s">${nadir.drift_min != null ? `${esc(formatSignedMin(nadir.drift_min))} drift` : "Skin-temp proxy"}</div></div>`);
+  top.append(hero, metrics);
+  card.append(top);
+
+  if ((c.schedule || []).length) {
+    card.append(el("div", "circ-bars-wrap", circadianBarsSvg(c, true)));
+  }
+  const btn = el("button", "circ-detail-btn", "View circadian details →");
+  btn.type = "button";
+  btn.addEventListener("click", () => openCircadianDialog(c));
+  card.append(btn);
+  box.append(card);
 }
 
 function renderCardio(d) {
@@ -2498,6 +2834,7 @@ async function load() {
   $("digest").classList.add("reveal");
   $("digest").innerHTML = (d.digest || "").replace(/([+-]?\d[\d.]*\s?(?:%|bpm|ms|m\/s))/g, '<span class="metric">$1</span>');
   renderActions(d);
+  renderRestMode(d);
   renderReadiness(d);
   renderResilience(d);
   renderTiles(d);
@@ -2507,6 +2844,7 @@ async function load() {
   renderIllness(d);
   renderCardio(d);
   renderSpo2(d);
+  renderCircadian(d);
   renderDevice(d);
   document.querySelectorAll(".panel").forEach((p, i) => {
     p.classList.add("reveal");
@@ -2519,6 +2857,10 @@ $("live-btn").addEventListener("click", toggleLive);
 $("profile-btn").addEventListener("click", openProfile);
 $("profile-form").addEventListener("submit", saveProfile);
 $("profile-cancel").addEventListener("click", () => $("profile-dialog").close());
+if ($("rest-btn")) $("rest-btn").addEventListener("click", openRestDialog);
+if ($("rest-form")) $("rest-form").addEventListener("submit", saveRestPeriod);
+if ($("rest-cancel")) $("rest-cancel").addEventListener("click", () => $("rest-dialog").close());
+if ($("rest-dialog")) $("rest-dialog").addEventListener("click", (e) => { if (e.target === $("rest-dialog")) $("rest-dialog").close(); });
 load();
 
 // ── research export: raw CSVs for a window, built by oura-summary::research_export ──

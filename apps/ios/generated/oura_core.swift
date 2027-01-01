@@ -1500,6 +1500,30 @@ public func databaseIntegrity(dbPath: String)throws  -> String {
 })
 }
 /**
+ * Delete a Rest Mode period by `id`. Returns `true` if a record was removed.
+ */
+public func deleteRestMode(dbPath: String, id: String)throws  -> Bool {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeSyncError.lift) {
+    uniffi_oura_core_fn_func_delete_rest_mode(
+        FfiConverterString.lower(dbPath),
+        FfiConverterString.lower(id),$0
+    )
+})
+}
+/**
+ * End an ongoing (or specified `id`) Rest Mode period on `end_day` (inclusive `YYYY-MM-DD`).
+ * Returns the updated period as a JSON string.
+ */
+public func endRestMode(dbPath: String, id: String?, endDay: String)throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeSyncError.lift) {
+    uniffi_oura_core_fn_func_end_rest_mode(
+        FfiConverterString.lower(dbPath),
+        FfiConverterOptionString.lower(id),
+        FfiConverterString.lower(endDay),$0
+    )
+})
+}
+/**
  * Every decoded event the ring has sent, newest first — the raw-data browser and
  * the debug charts behind it.
  *
@@ -1587,6 +1611,17 @@ public func researchExport(dbPath: String, startUnix: Double, endUnix: Double, s
 })
 }
 /**
+ * Read the current Rest Mode state and history (`rest_mode.json` beside `db_path`).
+ */
+public func restModeJson(dbPath: String, tzOffset: Int64) -> String {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_oura_core_fn_func_rest_mode_json(
+        FfiConverterString.lower(dbPath),
+        FfiConverterInt64.lower(tzOffset),$0
+    )
+})
+}
+/**
  * HRV RMSSD (ms) over inter-beat intervals — the shared `oura-analysis` algorithm,
  * reachable natively. Returns -1 when the input is too short.
  */
@@ -1594,6 +1629,21 @@ public func rmssd(ibiMs: [UInt16]) -> Double {
     return try!  FfiConverterDouble.lift(try! rustCall() {
     uniffi_oura_core_fn_func_rmssd(
         FfiConverterSequenceUInt16.lower(ibiMs),$0
+    )
+})
+}
+/**
+ * Start (or backfill with `end_day`) a Rest Mode period persisted beside `db_path`.
+ * Returns the created/updated period as a JSON string.
+ */
+public func startRestMode(dbPath: String, startDay: String, endDay: String?, reason: String, note: String?)throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeSyncError.lift) {
+    uniffi_oura_core_fn_func_start_rest_mode(
+        FfiConverterString.lower(dbPath),
+        FfiConverterString.lower(startDay),
+        FfiConverterOptionString.lower(endDay),
+        FfiConverterString.lower(reason),
+        FfiConverterOptionString.lower(note),$0
     )
 })
 }
@@ -1660,6 +1710,12 @@ private var initializationResult: InitializationResult = {
     if (uniffi_oura_core_checksum_func_database_integrity() != 19533) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_oura_core_checksum_func_delete_rest_mode() != 37710) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_oura_core_checksum_func_end_rest_mode() != 22682) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_oura_core_checksum_func_events_json() != 22398) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -1675,7 +1731,13 @@ private var initializationResult: InitializationResult = {
     if (uniffi_oura_core_checksum_func_research_export() != 56017) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_oura_core_checksum_func_rest_mode_json() != 43946) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_oura_core_checksum_func_rmssd() != 51404) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_oura_core_checksum_func_start_rest_mode() != 62506) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_oura_core_checksum_func_summary_json() != 25295) {

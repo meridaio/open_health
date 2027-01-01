@@ -352,6 +352,16 @@ RustBuffer uniffi_oura_core_fn_func_core_version(RustCallStatus *_Nonnull out_st
 RustBuffer uniffi_oura_core_fn_func_database_integrity(RustBuffer db_path, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OURA_CORE_FN_FUNC_DELETE_REST_MODE
+#define UNIFFI_FFIDEF_UNIFFI_OURA_CORE_FN_FUNC_DELETE_REST_MODE
+int8_t uniffi_oura_core_fn_func_delete_rest_mode(RustBuffer db_path, RustBuffer id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OURA_CORE_FN_FUNC_END_REST_MODE
+#define UNIFFI_FFIDEF_UNIFFI_OURA_CORE_FN_FUNC_END_REST_MODE
+RustBuffer uniffi_oura_core_fn_func_end_rest_mode(RustBuffer db_path, RustBuffer id, RustBuffer end_day, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OURA_CORE_FN_FUNC_EVENTS_JSON
 #define UNIFFI_FFIDEF_UNIFFI_OURA_CORE_FN_FUNC_EVENTS_JSON
 RustBuffer uniffi_oura_core_fn_func_events_json(RustBuffer db_path, RustBuffer name_filter, uint32_t limit, RustCallStatus *_Nonnull out_status
@@ -377,9 +387,19 @@ RustBuffer uniffi_oura_core_fn_func_quick_summary_json(RustBuffer db_path, RustC
 RustBuffer uniffi_oura_core_fn_func_research_export(RustBuffer db_path, double start_unix, double end_unix, RustBuffer streams, double tz_offset_hours, RustBuffer out_dir, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OURA_CORE_FN_FUNC_REST_MODE_JSON
+#define UNIFFI_FFIDEF_UNIFFI_OURA_CORE_FN_FUNC_REST_MODE_JSON
+RustBuffer uniffi_oura_core_fn_func_rest_mode_json(RustBuffer db_path, int64_t tz_offset, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OURA_CORE_FN_FUNC_RMSSD
 #define UNIFFI_FFIDEF_UNIFFI_OURA_CORE_FN_FUNC_RMSSD
 double uniffi_oura_core_fn_func_rmssd(RustBuffer ibi_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OURA_CORE_FN_FUNC_START_REST_MODE
+#define UNIFFI_FFIDEF_UNIFFI_OURA_CORE_FN_FUNC_START_REST_MODE
+RustBuffer uniffi_oura_core_fn_func_start_rest_mode(RustBuffer db_path, RustBuffer start_day, RustBuffer end_day, RustBuffer reason, RustBuffer note, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OURA_CORE_FN_FUNC_SUMMARY_JSON
@@ -696,6 +716,18 @@ uint16_t uniffi_oura_core_checksum_func_database_integrity(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OURA_CORE_CHECKSUM_FUNC_DELETE_REST_MODE
+#define UNIFFI_FFIDEF_UNIFFI_OURA_CORE_CHECKSUM_FUNC_DELETE_REST_MODE
+uint16_t uniffi_oura_core_checksum_func_delete_rest_mode(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OURA_CORE_CHECKSUM_FUNC_END_REST_MODE
+#define UNIFFI_FFIDEF_UNIFFI_OURA_CORE_CHECKSUM_FUNC_END_REST_MODE
+uint16_t uniffi_oura_core_checksum_func_end_rest_mode(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OURA_CORE_CHECKSUM_FUNC_EVENTS_JSON
 #define UNIFFI_FFIDEF_UNIFFI_OURA_CORE_CHECKSUM_FUNC_EVENTS_JSON
 uint16_t uniffi_oura_core_checksum_func_events_json(void
@@ -726,9 +758,21 @@ uint16_t uniffi_oura_core_checksum_func_research_export(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OURA_CORE_CHECKSUM_FUNC_REST_MODE_JSON
+#define UNIFFI_FFIDEF_UNIFFI_OURA_CORE_CHECKSUM_FUNC_REST_MODE_JSON
+uint16_t uniffi_oura_core_checksum_func_rest_mode_json(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OURA_CORE_CHECKSUM_FUNC_RMSSD
 #define UNIFFI_FFIDEF_UNIFFI_OURA_CORE_CHECKSUM_FUNC_RMSSD
 uint16_t uniffi_oura_core_checksum_func_rmssd(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OURA_CORE_CHECKSUM_FUNC_START_REST_MODE
+#define UNIFFI_FFIDEF_UNIFFI_OURA_CORE_CHECKSUM_FUNC_START_REST_MODE
+uint16_t uniffi_oura_core_checksum_func_start_rest_mode(void
     
 );
 #endif

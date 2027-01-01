@@ -14,7 +14,7 @@ w.fetch = async url => {
   requests.push(url);
   return { ok: true, json: async () => ({ minutes: 15, bins: [], latest: null }) };
 };
-w.eval(fs.readFileSync('dashboard/web/app.js', 'utf8').replace(/load\(\);\s*$/, '') + '\nwindow.openDayPage = openDayPage; window.toggleLive = toggleLive; window.dayNowFraction = dayNowFraction; window.ridgeSvg = ridgeSvg; window.dayAxis = dayAxis; window.movementSvg = movementSvg; window.renderReadiness = renderReadiness; window.renderResilience = renderResilience;');
+w.eval(fs.readFileSync('dashboard/web/app.js', 'utf8').replace(/load\(\);\s*$/, '') + '\nwindow.openDayPage = openDayPage; window.toggleLive = toggleLive; window.dayNowFraction = dayNowFraction; window.ridgeSvg = ridgeSvg; window.dayAxis = dayAxis; window.movementSvg = movementSvg; window.renderReadiness = renderReadiness; window.renderResilience = renderResilience; window.renderRestMode = renderRestMode; window.renderIllness = renderIllness; window.renderCircadian = renderCircadian; window.openCircadianDialog = openCircadianDialog;');
 const start = Date.UTC(2026, 8, 25, 22) / 1000;
 const night = { ymd: '2026-09-25', wake_ymd: '2026-09-26', start_unix: start,
   end_unix: start + 8 * 3600, start: '22:00', end: '06:00', in_bed_h: 8,
@@ -116,6 +116,52 @@ assert(panel.querySelector('.rd-hero').textContent.includes('B78'));
 assert(panel.textContent.includes('Needs a week of nights and days'));
 w.renderReadiness(data);
 assert(panel.hidden, 'no grades yet: no panel');
+// Rest Mode banner, paused Readiness stats, Symptom Radar suggestion, and Circadian panel.
+w.renderRestMode({
+  rest_mode: {
+    active: true,
+    current: { id: 'rm-1', start_day: '2026-09-25', end_day: null, reason: 'sick', note: 'Cold' },
+    history: [{ id: 'rm-1', start_day: '2026-09-25', end_day: null, reason: 'sick', note: 'Cold' }],
+    suggest_rest_mode: false,
+  },
+});
+const restBanner = w.document.querySelector('#rest-banner');
+assert(!restBanner.hidden && restBanner.textContent.includes('Rest Mode active') && restBanner.textContent.includes('Cold'));
+assert(w.document.querySelector('#rest-btn').classList.contains('rest-active'));
+w.renderReadiness({
+  ...data,
+  readiness: [{
+    date: '2026-09-26', score: 80, grade: 'B', rest_mode: true, rest_reason: 'sick',
+    stats: [
+      { key: 'sleep', score: 82, grade: 'B', note: "Last night's sleep score", paused: false },
+      { key: 'activity', score: null, grade: null, note: 'Paused during Rest Mode (Sick)', paused: true },
+    ],
+  }],
+});
+assert(panel.textContent.includes('Paused') && panel.textContent.includes('Rest Mode active'));
+w.renderRestMode({ rest_mode: { active: false, current: null, history: [], suggest_rest_mode: true, suggestion_reason: 'Major signs detected.' } });
+assert(restBanner.hidden && !w.document.querySelector('#rest-btn').classList.contains('rest-active'));
+w.renderIllness({
+  symptoms: { available: true, status: 'MAJOR_SIGNS', trafficLight: 'MAJOR_SIGNS', date: '2026-09-26', daysWithData: 14, biomarkers: [] },
+  rest_mode: { active: false, suggest_rest_mode: true, suggestion_reason: 'Major signs on Symptom Radar (2026-09-26).' },
+});
+assert(w.document.querySelector('#illness').textContent.includes('Enable Rest Mode'));
+w.renderCircadian({
+  circadian: {
+    available: true, window_days: 14, nights_count: 8,
+    sri: { available: true, score: 88, grade: 'A', pairs: 7, min_pairs: 5, resolution_min: 5, history: [{ date: '2026-09-25', score: 86 }, { date: '2026-09-26', score: 88 }] },
+    consistency: { available: true, midpoint_hm: '03:15', midpoint_min: 195, bedtime_sd_min: 20, wake_sd_min: 18, weekday_midpoint_hm: '03:00', weekend_midpoint_hm: '03:45', social_jetlag_min: 45, social_jetlag_abs_min: 45 },
+    temp_nadir: { available: true, median_hm: '04:20', median_min: 260, drift_min: -10, valid_nights: 6, min_nights: 3, note: 'Circadian phase proxy', history: [{ date: '2026-09-25', minute_of_day: 265 }, { date: '2026-09-26', minute_of_day: 255 }] },
+    bedtime_window: { available: true, start_hm: '22:40', end_hm: '23:25', center_hm: '23:00', target_wake_hm: '07:00', sleep_need_h: 8, debt_shift_min: 15, reason: 'Anchored to 03:15 midpoint.' },
+    schedule: [
+      { date: '2026-09-25', start_hm: '23:00', end_hm: '07:00', start_hour: 23, end_hour: 31, duration_h: 8, is_weekend: false, is_rest_day: false },
+      { date: '2026-09-26', start_hm: '00:00', end_hm: '08:00', start_hour: 24, end_hour: 32, duration_h: 8, is_weekend: true, is_rest_day: false },
+    ],
+  },
+});
+const circPanel = w.document.querySelector('#circadian-panel');
+assert(!circPanel.hidden && circPanel.textContent.includes('88 / 100') && circPanel.textContent.includes('22:40–23:25') && circPanel.textContent.includes('+45m') && circPanel.textContent.includes('04:20'));
+assert(circPanel.querySelector('.circ-bars-svg rect'), 'circadian sleep bars missing');
 const absent = { ...data, nights: [{ ...night, start_ds: 10000, end_ds: 298000, stages_full: [] }] };
 w.openDayPage(absent, '2026-09-26');
 assert(w.document.querySelector('#sec-sleep').textContent.includes('stages are unavailable'));

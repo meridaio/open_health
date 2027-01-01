@@ -224,6 +224,18 @@ struct ProfileSettingsView: View {
                 }
 
                 Section {
+                    NavigationLink {
+                        RestModeControlsView(initial: SummaryCache.load()?.restMode, onChanged: onSaved)
+                    } label: {
+                        Label("Rest Mode", systemImage: "bed.double")
+                    }
+                } header: {
+                    Text("Recovery")
+                } footer: {
+                    Text("Pause Activity and Fitness penalties while sick, injured, traveling, or resting, and protect your rolling baselines.")
+                }
+
+                Section {
                     Toggle("Write ring data to Apple Health", isOn: Binding(
                         get: { health.enabled },
                         set: { health.setEnabled($0, summary: SummaryCache.load()) }

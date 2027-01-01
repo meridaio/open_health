@@ -289,11 +289,17 @@ struct GradedStat: Codable, Identifiable {
     var score: Double?
     var grade: String?
     var note: String?
+    var paused: Bool? = nil
     var id: String { key }
+    var isPaused: Bool { paused ?? false }
     var name: String { Obs.sentence(key) }
-    var spoken: String { score.map { "Grade \(grade ?? ""), \(Int($0))" } ?? "No grade yet" }
+    var spoken: String {
+        if isPaused { return "Paused during Rest Mode" }
+        return score.map { "Grade \(grade ?? ""), \(Int($0))" } ?? "No grade yet"
+    }
     /// What to say in place of a note while there is no score.
     var missing: String {
+        if isPaused { return note ?? "Paused during Rest Mode" }
         switch key {
         case "rest": return "Needs 5 nights in the past 2 weeks"
         case "recovery": return "Needs 5 earlier nights to compare with"
@@ -309,11 +315,18 @@ struct ReadinessDay: Codable, Identifiable {
     var date: String
     var score: Double?
     var grade: String?
+    var rest_mode: Bool? = nil
+    var rest_reason: String? = nil
     var stats: [GradedStat] = []
     var id: String { date }
+    var isRestMode: Bool { rest_mode ?? false }
     func stat(_ key: String) -> GradedStat? { stats.first { $0.key == key } }
     var explanation: String {
         let known = stats.filter { $0.score != nil }.count
+        if isRestMode {
+            let reason = rest_reason.map { Obs.sentence($0) } ?? "Rest"
+            return "Rest Mode (\(reason)): Activity and Fitness paused, baselines protected"
+        }
         if score == nil { return "Needs last night and at least three stats" }
         return known == stats.count ? "The average of your five stats" : "The average of the \(known) stats known so far"
     }
@@ -520,6 +533,376 @@ struct ResilienceSummary: Codable, Equatable {
     }
 }
 
+// MARK: - Rest Mode & Circadian Rhythm (crates/oura-summary/src/{rest_mode,circadian}.rs)
+
+struct RestPeriod: Codable, Identifiable, Equatable {
+    var id: String
+    var start_day: String
+    var end_day: String?
+    var reason: String
+    var note: String?
+
+    var isOngoing: Bool { end_day == nil || end_day?.isEmpty == true }
+    var reasonLabel: String {
+        switch reason.lowercased() {
+        case "sick": return "Sick"
+        case "injured": return "Injured"
+        case "travel": return "Travel"
+        default: return "Rest"
+        }
+    }
+}
+
+struct RestModeSummary: Codable, Equatable {
+    var active: Bool = false
+    var reference_day: String?
+    var current: RestPeriod?
+    var history: [RestPeriod] = []
+    var suggest_rest_mode: Bool = false
+    var suggestion_reason: String?
+    var excluded_days_count: Int = 0
+
+    enum CodingKeys: String, CodingKey {
+        case active, reference_day, current, history, suggest_rest_mode, suggestion_reason, excluded_days_count
+    }
+
+    init(
+        active: Bool = false,
+        reference_day: String? = nil,
+        current: RestPeriod? = nil,
+        history: [RestPeriod] = [],
+        suggest_rest_mode: Bool = false,
+        suggestion_reason: String? = nil,
+        excluded_days_count: Int = 0
+    ) {
+        self.active = active
+        self.reference_day = reference_day
+        self.current = current
+        self.history = history
+        self.suggest_rest_mode = suggest_rest_mode
+        self.suggestion_reason = suggestion_reason
+        self.excluded_days_count = excluded_days_count
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        active = (try? c.decodeIfPresent(Bool.self, forKey: .active)) ?? false
+        reference_day = try? c.decodeIfPresent(String.self, forKey: .reference_day)
+        current = try? c.decodeIfPresent(RestPeriod.self, forKey: .current)
+        history = (try? c.decodeIfPresent([RestPeriod].self, forKey: .history)) ?? []
+        suggest_rest_mode = (try? c.decodeIfPresent(Bool.self, forKey: .suggest_rest_mode)) ?? false
+        suggestion_reason = try? c.decodeIfPresent(String.self, forKey: .suggestion_reason)
+        excluded_days_count = (try? c.decodeIfPresent(Int.self, forKey: .excluded_days_count)) ?? 0
+    }
+}
+
+struct CircadianSRIPoint: Codable, Identifiable, Equatable {
+    var date: String
+    var score: Double
+    var grade: String?
+    var pairs: Int
+    var id: String { date }
+}
+
+struct CircadianSRI: Codable, Equatable {
+    var available: Bool = false
+    var score: Double?
+    var grade: String?
+    var pairs: Int = 0
+    var min_pairs: Int = 5
+    var resolution_min: Int = 5
+    var history: [CircadianSRIPoint] = []
+
+    enum CodingKeys: String, CodingKey {
+        case available, score, grade, pairs, min_pairs, resolution_min, history
+    }
+
+    init(
+        available: Bool = false,
+        score: Double? = nil,
+        grade: String? = nil,
+        pairs: Int = 0,
+        min_pairs: Int = 5,
+        resolution_min: Int = 5,
+        history: [CircadianSRIPoint] = []
+    ) {
+        self.available = available
+        self.score = score
+        self.grade = grade
+        self.pairs = pairs
+        self.min_pairs = min_pairs
+        self.resolution_min = resolution_min
+        self.history = history
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        available = (try? c.decodeIfPresent(Bool.self, forKey: .available)) ?? false
+        score = try? c.decodeIfPresent(Double.self, forKey: .score)
+        grade = try? c.decodeIfPresent(String.self, forKey: .grade)
+        pairs = (try? c.decodeIfPresent(Int.self, forKey: .pairs)) ?? 0
+        min_pairs = (try? c.decodeIfPresent(Int.self, forKey: .min_pairs)) ?? 5
+        resolution_min = (try? c.decodeIfPresent(Int.self, forKey: .resolution_min)) ?? 5
+        history = (try? c.decodeIfPresent([CircadianSRIPoint].self, forKey: .history)) ?? []
+    }
+}
+
+struct CircadianConsistency: Codable, Equatable {
+    var available: Bool = false
+    var midpoint_hm: String?
+    var midpoint_min: Double?
+    var bedtime_mean_hm: String?
+    var bedtime_sd_min: Double?
+    var wake_mean_hm: String?
+    var wake_sd_min: Double?
+    var weekday_midpoint_hm: String?
+    var weekend_midpoint_hm: String?
+    var weekday_count: Int = 0
+    var weekend_count: Int = 0
+    var social_jetlag_min: Double?
+    var social_jetlag_abs_min: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case available, midpoint_hm, midpoint_min, bedtime_mean_hm, bedtime_sd_min
+        case wake_mean_hm, wake_sd_min, weekday_midpoint_hm, weekend_midpoint_hm
+        case weekday_count, weekend_count, social_jetlag_min, social_jetlag_abs_min
+    }
+
+    init(
+        available: Bool = false,
+        midpoint_hm: String? = nil,
+        midpoint_min: Double? = nil,
+        bedtime_mean_hm: String? = nil,
+        bedtime_sd_min: Double? = nil,
+        wake_mean_hm: String? = nil,
+        wake_sd_min: Double? = nil,
+        weekday_midpoint_hm: String? = nil,
+        weekend_midpoint_hm: String? = nil,
+        weekday_count: Int = 0,
+        weekend_count: Int = 0,
+        social_jetlag_min: Double? = nil,
+        social_jetlag_abs_min: Double? = nil
+    ) {
+        self.available = available
+        self.midpoint_hm = midpoint_hm
+        self.midpoint_min = midpoint_min
+        self.bedtime_mean_hm = bedtime_mean_hm
+        self.bedtime_sd_min = bedtime_sd_min
+        self.wake_mean_hm = wake_mean_hm
+        self.wake_sd_min = wake_sd_min
+        self.weekday_midpoint_hm = weekday_midpoint_hm
+        self.weekend_midpoint_hm = weekend_midpoint_hm
+        self.weekday_count = weekday_count
+        self.weekend_count = weekend_count
+        self.social_jetlag_min = social_jetlag_min
+        self.social_jetlag_abs_min = social_jetlag_abs_min
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        available = (try? c.decodeIfPresent(Bool.self, forKey: .available)) ?? false
+        midpoint_hm = try? c.decodeIfPresent(String.self, forKey: .midpoint_hm)
+        midpoint_min = try? c.decodeIfPresent(Double.self, forKey: .midpoint_min)
+        bedtime_mean_hm = try? c.decodeIfPresent(String.self, forKey: .bedtime_mean_hm)
+        bedtime_sd_min = try? c.decodeIfPresent(Double.self, forKey: .bedtime_sd_min)
+        wake_mean_hm = try? c.decodeIfPresent(String.self, forKey: .wake_mean_hm)
+        wake_sd_min = try? c.decodeIfPresent(Double.self, forKey: .wake_sd_min)
+        weekday_midpoint_hm = try? c.decodeIfPresent(String.self, forKey: .weekday_midpoint_hm)
+        weekend_midpoint_hm = try? c.decodeIfPresent(String.self, forKey: .weekend_midpoint_hm)
+        weekday_count = (try? c.decodeIfPresent(Int.self, forKey: .weekday_count)) ?? 0
+        weekend_count = (try? c.decodeIfPresent(Int.self, forKey: .weekend_count)) ?? 0
+        social_jetlag_min = try? c.decodeIfPresent(Double.self, forKey: .social_jetlag_min)
+        social_jetlag_abs_min = try? c.decodeIfPresent(Double.self, forKey: .social_jetlag_abs_min)
+    }
+}
+
+struct CircadianTempNadirPoint: Codable, Identifiable, Equatable {
+    var date: String
+    var hm: String
+    var minute_of_day: Double
+    var temp_c: Double
+    var id: String { date }
+}
+
+struct CircadianTempNadir: Codable, Equatable {
+    var available: Bool = false
+    var median_hm: String?
+    var median_min: Double?
+    var drift_min: Double?
+    var valid_nights: Int = 0
+    var min_nights: Int = 3
+    var note: String?
+    var history: [CircadianTempNadirPoint] = []
+
+    enum CodingKeys: String, CodingKey {
+        case available, median_hm, median_min, drift_min, valid_nights, min_nights, note, history
+    }
+
+    init(
+        available: Bool = false,
+        median_hm: String? = nil,
+        median_min: Double? = nil,
+        drift_min: Double? = nil,
+        valid_nights: Int = 0,
+        min_nights: Int = 3,
+        note: String? = nil,
+        history: [CircadianTempNadirPoint] = []
+    ) {
+        self.available = available
+        self.median_hm = median_hm
+        self.median_min = median_min
+        self.drift_min = drift_min
+        self.valid_nights = valid_nights
+        self.min_nights = min_nights
+        self.note = note
+        self.history = history
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        available = (try? c.decodeIfPresent(Bool.self, forKey: .available)) ?? false
+        median_hm = try? c.decodeIfPresent(String.self, forKey: .median_hm)
+        median_min = try? c.decodeIfPresent(Double.self, forKey: .median_min)
+        drift_min = try? c.decodeIfPresent(Double.self, forKey: .drift_min)
+        valid_nights = (try? c.decodeIfPresent(Int.self, forKey: .valid_nights)) ?? 0
+        min_nights = (try? c.decodeIfPresent(Int.self, forKey: .min_nights)) ?? 3
+        note = try? c.decodeIfPresent(String.self, forKey: .note)
+        history = (try? c.decodeIfPresent([CircadianTempNadirPoint].self, forKey: .history)) ?? []
+    }
+}
+
+struct CircadianBedtimeWindow: Codable, Equatable {
+    var available: Bool = false
+    var start_hm: String?
+    var end_hm: String?
+    var center_hm: String?
+    var target_wake_hm: String?
+    var sleep_need_h: Double = 8.0
+    var debt_shift_min: Int = 0
+    var reason: String?
+
+    enum CodingKeys: String, CodingKey {
+        case available, start_hm, end_hm, center_hm, target_wake_hm, sleep_need_h, debt_shift_min, reason
+    }
+
+    init(
+        available: Bool = false,
+        start_hm: String? = nil,
+        end_hm: String? = nil,
+        center_hm: String? = nil,
+        target_wake_hm: String? = nil,
+        sleep_need_h: Double = 8.0,
+        debt_shift_min: Int = 0,
+        reason: String? = nil
+    ) {
+        self.available = available
+        self.start_hm = start_hm
+        self.end_hm = end_hm
+        self.center_hm = center_hm
+        self.target_wake_hm = target_wake_hm
+        self.sleep_need_h = sleep_need_h
+        self.debt_shift_min = debt_shift_min
+        self.reason = reason
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        available = (try? c.decodeIfPresent(Bool.self, forKey: .available)) ?? false
+        start_hm = try? c.decodeIfPresent(String.self, forKey: .start_hm)
+        end_hm = try? c.decodeIfPresent(String.self, forKey: .end_hm)
+        center_hm = try? c.decodeIfPresent(String.self, forKey: .center_hm)
+        target_wake_hm = try? c.decodeIfPresent(String.self, forKey: .target_wake_hm)
+        sleep_need_h = (try? c.decodeIfPresent(Double.self, forKey: .sleep_need_h)) ?? 8.0
+        debt_shift_min = (try? c.decodeIfPresent(Int.self, forKey: .debt_shift_min)) ?? 0
+        reason = try? c.decodeIfPresent(String.self, forKey: .reason)
+    }
+}
+
+struct CircadianScheduleNight: Codable, Identifiable, Equatable {
+    var date: String
+    var start_hm: String
+    var end_hm: String
+    var start_hour: Double
+    var end_hour: Double
+    var midpoint_hm: String
+    var duration_h: Double
+    var is_weekend: Bool = false
+    var is_rest_day: Bool = false
+    var id: String { date }
+}
+
+struct CircadianSummary: Codable, Equatable {
+    var available: Bool = false
+    var window_days: Int = 14
+    var nights_count: Int = 0
+    var sri = CircadianSRI()
+    var consistency = CircadianConsistency()
+    var temp_nadir = CircadianTempNadir()
+    var bedtime_window = CircadianBedtimeWindow()
+    var schedule: [CircadianScheduleNight] = []
+
+    enum CodingKeys: String, CodingKey {
+        case available, window_days, nights_count, sri, consistency, temp_nadir, bedtime_window, schedule
+    }
+
+    init(
+        available: Bool = false,
+        window_days: Int = 14,
+        nights_count: Int = 0,
+        sri: CircadianSRI = CircadianSRI(),
+        consistency: CircadianConsistency = CircadianConsistency(),
+        temp_nadir: CircadianTempNadir = CircadianTempNadir(),
+        bedtime_window: CircadianBedtimeWindow = CircadianBedtimeWindow(),
+        schedule: [CircadianScheduleNight] = []
+    ) {
+        self.available = available
+        self.window_days = window_days
+        self.nights_count = nights_count
+        self.sri = sri
+        self.consistency = consistency
+        self.temp_nadir = temp_nadir
+        self.bedtime_window = bedtime_window
+        self.schedule = schedule
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        available = (try? c.decodeIfPresent(Bool.self, forKey: .available)) ?? false
+        window_days = (try? c.decodeIfPresent(Int.self, forKey: .window_days)) ?? 14
+        nights_count = (try? c.decodeIfPresent(Int.self, forKey: .nights_count)) ?? 0
+        sri = (try? c.decodeIfPresent(CircadianSRI.self, forKey: .sri)) ?? CircadianSRI()
+        consistency = (try? c.decodeIfPresent(CircadianConsistency.self, forKey: .consistency)) ?? CircadianConsistency()
+        temp_nadir = (try? c.decodeIfPresent(CircadianTempNadir.self, forKey: .temp_nadir)) ?? CircadianTempNadir()
+        bedtime_window = (try? c.decodeIfPresent(CircadianBedtimeWindow.self, forKey: .bedtime_window)) ?? CircadianBedtimeWindow()
+        schedule = (try? c.decodeIfPresent([CircadianScheduleNight].self, forKey: .schedule)) ?? []
+    }
+
+    /// Nocturnal axis bounds `[minHour, maxHour]` in unwrapped hours (`20:00 -> 10:00` minimum).
+    var scheduleAxis: (minHour: Double, maxHour: Double) {
+        var lo = 20.0
+        var hi = 34.0
+        for row in schedule {
+            lo = min(lo, floor(row.start_hour))
+            hi = max(hi, ceil(row.end_hour))
+        }
+        lo = max(12.0, lo)
+        hi = min(40.0, max(lo + 8.0, hi))
+        return (lo, hi)
+    }
+
+    static func signedMinutesText(_ value: Double?) -> String {
+        guard let value, value.isFinite else { return "–" }
+        let rounded = Int(value.rounded())
+        if rounded == 0 { return "0 min" }
+        return "\(rounded > 0 ? "+" : "−")\(abs(rounded)) min"
+    }
+
+    static func clockLabel(forUnwrappedHour hour: Double) -> String {
+        let wrapped = ((Int(hour.rounded()) % 24) + 24) % 24
+        return String(format: "%02d:00", wrapped)
+    }
+}
+
 struct Summary: Codable {
     var tz: Double?
     var digest: String?
@@ -535,12 +918,15 @@ struct Summary: Codable {
     var symptoms: IllnessResult?
     /// Graded mornings, oldest first.
     var readiness: [ReadinessDay] = []
+    var restMode: RestModeSummary?
+    var circadian: CircadianSummary?
     var stress: StressSummary?
     var resilience: ResilienceSummary?
     var error: String?
     enum CodingKeys: String, CodingKey {
         case tz, digest, device, nights, clock, vitals, activity_profile, activity_daily, profile, fitness, error
-        case symptoms, readiness, stress, resilience
+        case symptoms, readiness, circadian, stress, resilience
+        case restMode = "rest_mode"
         case sleepDebt = "sleep_debt"
     }
     init() {}
@@ -563,6 +949,8 @@ struct Summary: Codable {
         sleepDebt = try? c.decodeIfPresent(SleepDebtSummary.self, forKey: .sleepDebt)
         symptoms = try? c.decodeIfPresent(IllnessResult.self, forKey: .symptoms)
         readiness = (try? c.decodeIfPresent([ReadinessDay].self, forKey: .readiness)) ?? []
+        restMode = try? c.decodeIfPresent(RestModeSummary.self, forKey: .restMode)
+        circadian = try? c.decodeIfPresent(CircadianSummary.self, forKey: .circadian)
         stress = try? c.decodeIfPresent(StressSummary.self, forKey: .stress)
         resilience = try? c.decodeIfPresent(ResilienceSummary.self, forKey: .resilience)
         error = try? c.decodeIfPresent(String.self, forKey: .error)

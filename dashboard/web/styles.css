@@ -1099,3 +1099,104 @@ body.page-open { overflow: hidden; }
 .stress-legend .sz-stressed { background: var(--stress-stressed); }
 .stress-note { font-family: var(--mono); font-size: 11px; color: var(--faint); margin: 8px 0 0; }
 
+/* ── rest mode banner, prompt, paused stats & manager ────── */
+.action.rest-active { color: var(--warn); border-color: color-mix(in oklab, var(--warn) 42%, var(--line)); background: color-mix(in oklab, var(--warn) 7%, var(--surface)); }
+.rest-banner[hidden] { display: none; }
+.rest-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--s4);
+  padding: var(--s3) var(--s4); margin-bottom: var(--s4);
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in oklab, var(--warn) 38%, var(--line));
+  background: color-mix(in oklab, var(--warn) 6%, var(--surface));
+}
+.rb-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.rb-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rb-title { font-size: 14px; font-weight: 600; color: var(--text); }
+.rb-meta { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+.rb-copy { font-size: 12.5px; color: var(--muted); line-height: 1.4; }
+.rb-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.rb-btn {
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--surface); color: var(--text);
+  font: inherit; font-size: 12.5px; font-weight: 520; padding: 6px 12px; cursor: pointer;
+}
+.rb-btn:hover { border-color: var(--hover-line); }
+.rb-btn.primary { background: var(--text); color: var(--bg); border-color: transparent; }
+@media (max-width: 720px) {
+  .rest-banner { flex-direction: column; align-items: flex-start; }
+}
+
+.rd-stat.is-paused { opacity: 0.78; }
+.rd-stat.is-paused .grade { color: var(--faint); }
+.rd-paused-tag {
+  font-family: var(--mono); font-size: 10px; font-weight: 540; letter-spacing: 0.04em;
+  text-transform: uppercase; color: var(--warn); margin-left: 6px;
+}
+
+.il-suggest {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 12px; border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in oklab, var(--warn) 32%, var(--line));
+  background: color-mix(in oklab, var(--warn) 6%, var(--surface-2));
+}
+.il-suggest p { margin: 0; font-size: 12.5px; color: var(--text); line-height: 1.4; }
+.il-suggest .rb-btn { align-self: flex-start; }
+
+.rest-dialog { width: min(480px, calc(100vw - 32px)); }
+.rm-history { margin-top: 18px; border-top: 1px solid var(--line-soft); padding-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+.rm-history-title { font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
+.rm-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 9px 11px; border-radius: var(--radius-sm);
+  border: 1px solid var(--line-soft); background: var(--surface-2);
+}
+.rm-item-info { min-width: 0; }
+.rm-item-top { font-size: 13px; font-weight: 560; color: var(--text); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.rm-item-dates { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.rm-item-note { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.rm-item-actions { display: flex; gap: 6px; flex: none; }
+.rm-empty { font-size: 12.5px; color: var(--faint); }
+
+/* ── circadian & sleep regularity ────────────────────────── */
+.circadian[hidden] { display: none; }
+.circ-card { display: flex; flex-direction: column; gap: 14px; }
+.circ-top { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.circ-hero { display: flex; align-items: center; gap: 12px; }
+.circ-hero > .grade { font-size: 46px; line-height: 1; font-weight: 700; }
+.circ-title { font-size: 16px; font-weight: 600; color: var(--text); }
+.circ-score { font-family: var(--mono); font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.circ-sub { font-size: 12.5px; color: var(--muted); }
+.circ-metrics {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+  margin-left: auto; min-width: min(100%, 360px);
+}
+@media (max-width: 680px) {
+  .circ-metrics { grid-template-columns: 1fr; margin-left: 0; width: 100%; }
+}
+.circ-kv {
+  padding: 9px 11px; border-radius: var(--radius-sm);
+  background: var(--surface-2); border: 1px solid var(--line-soft);
+}
+.circ-kv .k { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--faint); }
+.circ-kv .v { font-family: var(--mono); font-size: 15px; font-weight: 560; color: var(--text); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.circ-kv .s { font-size: 11px; color: var(--muted); margin-top: 1px; }
+
+.circ-bars-wrap { border-top: 1px solid var(--line-soft); padding-top: 10px; }
+.circ-bars-svg { display: block; width: 100%; height: auto; }
+.circ-axis { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 10px; color: var(--faint); margin-top: 4px; }
+.circ-detail-btn {
+  align-self: flex-start; border: 0; background: none; padding: 2px 0; cursor: pointer;
+  font-family: var(--mono); font-size: 11.5px; color: var(--accent);
+}
+.circ-detail-btn:hover { text-decoration: underline; }
+
+.circ-dialog { width: min(680px, calc(100vw - 32px)); max-height: 88vh; overflow-y: auto; }
+.circ-dialog-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+@media (max-width: 560px) { .circ-dialog-grid { grid-template-columns: 1fr; } }
+.circ-section { margin-top: 16px; border-top: 1px solid var(--line-soft); padding-top: 12px; }
+.circ-section h4 { margin: 0 0 8px; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.circ-spark { position: relative; height: 34px; width: 100%; }
+.circ-spark svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.circ-note { font-size: 12.5px; color: var(--muted); line-height: 1.45; margin: 6px 0 0; }
+
+
