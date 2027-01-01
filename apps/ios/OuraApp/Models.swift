@@ -520,6 +520,158 @@ struct ResilienceSummary: Codable, Equatable {
     }
 }
 
+struct TagCatalogItem: Codable, Identifiable, Equatable {
+    var slug: String
+    var label: String
+    var builtin: Bool = false
+    var count: Int = 0
+    var id: String { slug }
+}
+
+struct TagEntry: Codable, Identifiable, Equatable {
+    var id: String
+    var day: String
+    var timestamp_unix: Int64?
+    var tag: String
+    var label: String
+    var note: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, day, timestamp_unix, tag, label, note
+    }
+
+    init(
+        id: String,
+        day: String,
+        timestamp_unix: Int64? = nil,
+        tag: String,
+        label: String,
+        note: String? = nil
+    ) {
+        self.id = id
+        self.day = day
+        self.timestamp_unix = timestamp_unix
+        self.tag = tag
+        self.label = label
+        self.note = note
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        day = (try? c.decode(String.self, forKey: .day)) ?? ""
+        timestamp_unix = try? c.decodeIfPresent(Int64.self, forKey: .timestamp_unix)
+        tag = (try? c.decode(String.self, forKey: .tag)) ?? ""
+        label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? tag
+        note = try? c.decodeIfPresent(String.self, forKey: .note)
+    }
+}
+
+struct TagMetricImpact: Codable, Identifiable, Equatable {
+    var key: String
+    var label: String
+    var unit: String
+    var alignment: String
+    var higher_is_better: Bool
+    var n: Int
+    var baseline_n: Int
+    var min_samples: Int
+    var tagged_mean: Double?
+    var baseline_mean: Double?
+    var mean_delta: Double?
+    var median_delta: Double?
+    var p_value: Double?
+    var cohens_d: Double?
+    var confidence: String
+    var direction: String
+    var id: String { key }
+}
+
+struct TagImpact: Codable, Identifiable, Equatable {
+    var tag: String
+    var label: String
+    var tagged_days: Int = 0
+    var min_samples: Int = 3
+    var sufficient_data: Bool = false
+    var metrics: [TagMetricImpact] = []
+    var id: String { tag }
+}
+
+struct ExperimentMetric: Codable, Identifiable, Equatable {
+    var key: String
+    var label: String
+    var unit: String
+    var alignment: String
+    var higher_is_better: Bool
+    var baseline_n: Int
+    var baseline_mean: Double?
+    var intervention_n: Int
+    var intervention_mean: Double?
+    var delta: Double?
+    var direction: String
+    var id: String { key }
+}
+
+struct ExperimentSummary: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+    var tag: String
+    var tag_label: String
+    var start_day: String
+    var end_day: String
+    var baseline_days: Int
+    var note: String?
+    var status: String
+    var elapsed_days: Int
+    var total_days: Int
+    var tagged_days_in_window: Int
+    var metrics: [ExperimentMetric] = []
+}
+
+struct TagsSummary: Codable, Equatable {
+    var entries_by_day: [String: [TagEntry]] = [:]
+    var notes_by_day: [String: String] = [:]
+    var catalog: [TagCatalogItem] = []
+    var impacts: [TagImpact] = []
+    var experiments: [ExperimentSummary] = []
+    var baseline_window_days: Int = 60
+    var min_samples: Int = 3
+
+    enum CodingKeys: String, CodingKey {
+        case entries_by_day, notes_by_day, catalog, impacts, experiments
+        case baseline_window_days, min_samples
+    }
+
+    init(
+        entries_by_day: [String: [TagEntry]] = [:],
+        notes_by_day: [String: String] = [:],
+        catalog: [TagCatalogItem] = [],
+        impacts: [TagImpact] = [],
+        experiments: [ExperimentSummary] = [],
+        baseline_window_days: Int = 60,
+        min_samples: Int = 3
+    ) {
+        self.entries_by_day = entries_by_day
+        self.notes_by_day = notes_by_day
+        self.catalog = catalog
+        self.impacts = impacts
+        self.experiments = experiments
+        self.baseline_window_days = baseline_window_days
+        self.min_samples = min_samples
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        entries_by_day = (try? c.decodeIfPresent([String: [TagEntry]].self, forKey: .entries_by_day)) ?? [:]
+        notes_by_day = (try? c.decodeIfPresent([String: String].self, forKey: .notes_by_day)) ?? [:]
+        catalog = (try? c.decodeIfPresent([TagCatalogItem].self, forKey: .catalog)) ?? []
+        impacts = (try? c.decodeIfPresent([TagImpact].self, forKey: .impacts)) ?? []
+        experiments = (try? c.decodeIfPresent([ExperimentSummary].self, forKey: .experiments)) ?? []
+        baseline_window_days = (try? c.decodeIfPresent(Int.self, forKey: .baseline_window_days)) ?? 60
+        min_samples = (try? c.decodeIfPresent(Int.self, forKey: .min_samples)) ?? 3
+    }
+}
+
 struct Summary: Codable {
     var tz: Double?
     var digest: String?
@@ -537,10 +689,11 @@ struct Summary: Codable {
     var readiness: [ReadinessDay] = []
     var stress: StressSummary?
     var resilience: ResilienceSummary?
+    var tags: TagsSummary?
     var error: String?
     enum CodingKeys: String, CodingKey {
         case tz, digest, device, nights, clock, vitals, activity_profile, activity_daily, profile, fitness, error
-        case symptoms, readiness, stress, resilience
+        case symptoms, readiness, stress, resilience, tags
         case sleepDebt = "sleep_debt"
     }
     init() {}
@@ -565,6 +718,7 @@ struct Summary: Codable {
         readiness = (try? c.decodeIfPresent([ReadinessDay].self, forKey: .readiness)) ?? []
         stress = try? c.decodeIfPresent(StressSummary.self, forKey: .stress)
         resilience = try? c.decodeIfPresent(ResilienceSummary.self, forKey: .resilience)
+        tags = try? c.decodeIfPresent(TagsSummary.self, forKey: .tags)
         error = try? c.decodeIfPresent(String.self, forKey: .error)
     }
     /// recent days (newest first) that have a movement profile.
@@ -593,13 +747,25 @@ extension Summary {
         return String(format: "%04d-%02d-%02d", o.year ?? 0, o.month ?? 0, o.day ?? 0)
     }
 
-    // every date with a night (by wake date), activity, or daytime stress — newest first;
+    // every date with a night (by wake date), activity, daytime stress, or journal entry — newest first;
     // the unit both the home hero and AllDaysView iterate.
     var days: [String] {
         var set = Set(activity_profile.keys)
         if let stress { set.formUnion(stress.daily.keys) }
+        if let tags {
+            set.formUnion(tags.entries_by_day.keys)
+            set.formUnion(tags.notes_by_day.keys)
+        }
         for n in nights { if let w = wakeYmd(n) { set.insert(w) } }
         return set.sorted(by: >)
+    }
+
+    func tagEntries(forDay day: String) -> [TagEntry] {
+        tags?.entries_by_day[day] ?? []
+    }
+
+    func journalNote(forDay day: String) -> String {
+        tags?.notes_by_day[day] ?? ""
     }
 
     // the primary sleep you woke from on the morning of `day` — the longest in-bed night

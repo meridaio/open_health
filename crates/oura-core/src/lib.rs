@@ -43,6 +43,98 @@ pub fn summary_json(db_path: String, tz_offset: i64) -> String {
     }
 }
 
+/// Like [`summary_json`], but loads `tags_journal.json` from the directory beside
+/// `tags_db_path` so tags logged in a writable folder still apply when reading a
+/// read-only bundled seed database before the first sync.
+#[uniffi::export]
+pub fn summary_with_tags_json(db_path: String, tz_offset: i64, tags_db_path: String) -> String {
+    let journal = oura_summary::tags::read_tags_journal(std::path::Path::new(&tags_db_path));
+    match oura_summary::build_summary_with_options(
+        std::path::Path::new(&db_path),
+        tz_offset,
+        &oura_summary::NoModelRunner,
+        oura_summary::SummaryOptions {
+            tags_store: Some(journal),
+        },
+    ) {
+        Ok(v) => v.to_string(),
+        Err(e) => json!({ "error": e.to_string() }).to_string(),
+    }
+}
+
+/// Return the raw `tags_journal.json` contents beside `db_path`.
+#[uniffi::export]
+pub fn tags_journal_json(db_path: String) -> String {
+    oura_summary::tags::read_tags_journal(std::path::Path::new(&db_path))
+        .to_json()
+        .to_string()
+}
+
+/// Persist a new tag entry beside `db_path` and return its JSON representation.
+#[uniffi::export]
+pub fn add_tag_entry(
+    db_path: String,
+    day: String,
+    tag: String,
+    note: Option<String>,
+    timestamp_unix: Option<i64>,
+) -> Result<String, SyncError> {
+    oura_summary::tags::add_tag_entry(
+        std::path::Path::new(&db_path),
+        &day,
+        &tag,
+        note.as_deref(),
+        timestamp_unix,
+    )
+    .map(|e| e.to_json().to_string())
+    .map_err(|e| SyncError::Failed(e.to_string()))
+}
+
+/// Remove a tag entry by `id` from `tags_journal.json` beside `db_path`.
+#[uniffi::export]
+pub fn delete_tag_entry(db_path: String, id: String) -> Result<bool, SyncError> {
+    oura_summary::tags::delete_tag_entry(std::path::Path::new(&db_path), &id)
+        .map_err(|e| SyncError::Failed(e.to_string()))
+}
+
+/// Save (or clear when empty) a daily journal note for `day` (`YYYY-MM-DD`).
+#[uniffi::export]
+pub fn save_daily_note(db_path: String, day: String, note: String) -> Result<(), SyncError> {
+    oura_summary::tags::save_daily_note(std::path::Path::new(&db_path), &day, &note)
+        .map_err(|e| SyncError::Failed(e.to_string()))
+}
+
+/// Create an N-of-1 self-experiment beside `db_path` and return its JSON representation.
+#[uniffi::export]
+pub fn create_experiment(
+    db_path: String,
+    name: String,
+    tag: String,
+    start_day: String,
+    end_day: String,
+    baseline_days: u32,
+    note: Option<String>,
+) -> Result<String, SyncError> {
+    oura_summary::tags::create_experiment(
+        std::path::Path::new(&db_path),
+        &name,
+        &tag,
+        &start_day,
+        &end_day,
+        baseline_days,
+        note.as_deref(),
+    )
+    .map(|e| e.to_json().to_string())
+    .map_err(|e| SyncError::Failed(e.to_string()))
+}
+
+/// Remove an N-of-1 self-experiment by `id` from `tags_journal.json` beside `db_path`.
+#[uniffi::export]
+pub fn delete_experiment(db_path: String, id: String) -> Result<bool, SyncError> {
+    oura_summary::tags::delete_experiment(std::path::Path::new(&db_path), &id)
+        .map_err(|e| SyncError::Failed(e.to_string()))
+}
+
 /// Hourly heart-rate bars for the HR detail screen — one bar per local-clock
 /// hour, `{low, high, mean, count}`, plus the newest quality-gated
 /// reading as `latest`.
@@ -1439,5 +1531,48 @@ mod raw_event_tests {
             .unwrap()
             .iter()
             .any(|s| s.contains("daytime_hr status skipped")));
+    }
+
+    #[test]
+    fn tags_ffi_round_trips_and_applies_to_summary() {
+        let dir = std::env::temp_dir().join(format!("oura-core-tags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("oura.db");
+        let db_str = db.to_string_lossy().into_owned();
+        let created_json = add_tag_entry(
+            db_str.clone(),
+            "2026-12-20".into(),
+            "Sauna".into(),
+            Some("20 min".into()),
+            Some(1_797_793_200),
+        )
+        .unwrap();
+        let created: serde_json::Value = serde_json::from_str(&created_json).unwrap();
+        let tag_id = created["id"].as_str().unwrap().to_string();
+        assert_eq!(created["tag"], "sauna");
+
+        save_daily_note(db_str.clone(), "2026-12-20".into(), "Felt great".into()).unwrap();
+        let exp_json = create_experiment(
+            db_str.clone(),
+            "Evening sauna".into(),
+            "sauna".into(),
+            "2026-12-15".into(),
+            "2026-12-21".into(),
+            14,
+            None,
+        )
+        .unwrap();
+        let exp: serde_json::Value = serde_json::from_str(&exp_json).unwrap();
+        let exp_id = exp["id"].as_str().unwrap().to_string();
+
+        let journal: serde_json::Value = serde_json::from_str(&tags_journal_json(db_str.clone())).unwrap();
+        assert_eq!(journal["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(journal["notes"]["2026-12-20"], "Felt great");
+        assert_eq!(journal["experiments"].as_array().unwrap().len(), 1);
+
+        assert!(delete_tag_entry(db_str.clone(), tag_id).unwrap());
+        assert!(delete_experiment(db_str, exp_id).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

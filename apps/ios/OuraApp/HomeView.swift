@@ -32,6 +32,7 @@ struct HomeView: View {
                     if let resilience = s.resilience, resilience.available {
                         ResilienceHomeCard(resilience: resilience, open: open)
                     }
+                    TagsHomeCard(summary: s, day: s.days.first ?? DayText.today, open: open)
                 }
                 if !workouts.isEmpty {
                     WorkoutsHomeSection(workouts: workouts,

@@ -1336,6 +1336,30 @@ extension FfiConverterCallbackInterfaceSyncProgressListener : FfiConverter {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionInt64: FfiConverterRustBuffer {
+    typealias SwiftType = Int64?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterInt64.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterInt64.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
     typealias SwiftType = String?
 
@@ -1464,6 +1488,20 @@ public func addResearchMarker(dbPath: String, label: String)throws  -> Double {
 })
 }
 /**
+ * Persist a new tag entry beside `db_path` and return its JSON representation.
+ */
+public func addTagEntry(dbPath: String, day: String, tag: String, note: String?, timestampUnix: Int64?)throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeSyncError.lift) {
+    uniffi_oura_core_fn_func_add_tag_entry(
+        FfiConverterString.lower(dbPath),
+        FfiConverterString.lower(day),
+        FfiConverterString.lower(tag),
+        FfiConverterOptionString.lower(note),
+        FfiConverterOptionInt64.lower(timestampUnix),$0
+    )
+})
+}
+/**
  * Write a clean single-file copy of the database to `dest_path` — the export half of
  * backup/restore.
  *
@@ -1492,10 +1530,48 @@ public func coreVersion() -> String {
     )
 })
 }
+/**
+ * Create an N-of-1 self-experiment beside `db_path` and return its JSON representation.
+ */
+public func createExperiment(dbPath: String, name: String, tag: String, startDay: String, endDay: String, baselineDays: UInt32, note: String?)throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeSyncError.lift) {
+    uniffi_oura_core_fn_func_create_experiment(
+        FfiConverterString.lower(dbPath),
+        FfiConverterString.lower(name),
+        FfiConverterString.lower(tag),
+        FfiConverterString.lower(startDay),
+        FfiConverterString.lower(endDay),
+        FfiConverterUInt32.lower(baselineDays),
+        FfiConverterOptionString.lower(note),$0
+    )
+})
+}
 public func databaseIntegrity(dbPath: String)throws  -> String {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeSyncError.lift) {
     uniffi_oura_core_fn_func_database_integrity(
         FfiConverterString.lower(dbPath),$0
+    )
+})
+}
+/**
+ * Remove an N-of-1 self-experiment by `id` from `tags_journal.json` beside `db_path`.
+ */
+public func deleteExperiment(dbPath: String, id: String)throws  -> Bool {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeSyncError.lift) {
+    uniffi_oura_core_fn_func_delete_experiment(
+        FfiConverterString.lower(dbPath),
+        FfiConverterString.lower(id),$0
+    )
+})
+}
+/**
+ * Remove a tag entry by `id` from `tags_journal.json` beside `db_path`.
+ */
+public func deleteTagEntry(dbPath: String, id: String)throws  -> Bool {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeSyncError.lift) {
+    uniffi_oura_core_fn_func_delete_tag_entry(
+        FfiConverterString.lower(dbPath),
+        FfiConverterString.lower(id),$0
     )
 })
 }
@@ -1598,6 +1674,17 @@ public func rmssd(ibiMs: [UInt16]) -> Double {
 })
 }
 /**
+ * Save (or clear when empty) a daily journal note for `day` (`YYYY-MM-DD`).
+ */
+public func saveDailyNote(dbPath: String, day: String, note: String)throws  {try rustCallWithError(FfiConverterTypeSyncError.lift) {
+    uniffi_oura_core_fn_func_save_daily_note(
+        FfiConverterString.lower(dbPath),
+        FfiConverterString.lower(day),
+        FfiConverterString.lower(note),$0
+    )
+}
+}
+/**
  * The full dashboard summary — the SAME `build_summary()` JSON the web client
  * renders, computed from the synced SQLite DB. `tz_offset` is hours from UTC.
  *
@@ -1613,6 +1700,30 @@ public func summaryJson(dbPath: String, tzOffset: Int64) -> String {
     uniffi_oura_core_fn_func_summary_json(
         FfiConverterString.lower(dbPath),
         FfiConverterInt64.lower(tzOffset),$0
+    )
+})
+}
+/**
+ * Like [`summary_json`], but loads `tags_journal.json` from the directory beside
+ * `tags_db_path` so tags logged in a writable folder still apply when reading a
+ * read-only bundled seed database before the first sync.
+ */
+public func summaryWithTagsJson(dbPath: String, tzOffset: Int64, tagsDbPath: String) -> String {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_oura_core_fn_func_summary_with_tags_json(
+        FfiConverterString.lower(dbPath),
+        FfiConverterInt64.lower(tzOffset),
+        FfiConverterString.lower(tagsDbPath),$0
+    )
+})
+}
+/**
+ * Return the raw `tags_journal.json` contents beside `db_path`.
+ */
+public func tagsJournalJson(dbPath: String) -> String {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_oura_core_fn_func_tags_journal_json(
+        FfiConverterString.lower(dbPath),$0
     )
 })
 }
@@ -1651,13 +1762,25 @@ private var initializationResult: InitializationResult = {
     if (uniffi_oura_core_checksum_func_add_research_marker() != 62335) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_oura_core_checksum_func_add_tag_entry() != 54698) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_oura_core_checksum_func_backup_database() != 40677) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_oura_core_checksum_func_core_version() != 24695) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_oura_core_checksum_func_create_experiment() != 64882) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_oura_core_checksum_func_database_integrity() != 19533) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_oura_core_checksum_func_delete_experiment() != 24096) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_oura_core_checksum_func_delete_tag_entry() != 2874) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_oura_core_checksum_func_events_json() != 22398) {
@@ -1678,7 +1801,16 @@ private var initializationResult: InitializationResult = {
     if (uniffi_oura_core_checksum_func_rmssd() != 51404) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_oura_core_checksum_func_save_daily_note() != 44507) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_oura_core_checksum_func_summary_json() != 25295) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_oura_core_checksum_func_summary_with_tags_json() != 44257) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_oura_core_checksum_func_tags_journal_json() != 9462) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_oura_core_checksum_func_workout_ring_metrics_json() != 26535) {

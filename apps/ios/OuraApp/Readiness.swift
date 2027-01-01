@@ -134,6 +134,27 @@ struct ReadinessView: View {
                     if let vo = s.fitness?.vo2max {
                         ObsStat(label: "VO₂max estimate", value: String(format: "%.1f ml/kg/min", vo)).obsCard()
                     }
+                    NavigationLink(value: AppRoute.tags) {
+                        HStack {
+                            Text("Tags & experiments")
+                                .font(Obs.prose(16, .semibold))
+                                .foregroundStyle(Obs.ink)
+                            Spacer()
+                            if let count = s.tags?.impacts.count, count > 0 {
+                                Text("\(count) tags")
+                                    .font(Obs.mono(13))
+                                    .foregroundStyle(Obs.muted)
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Obs.trace)
+                                .accessibilityHidden(true)
+                        }
+                        .obsCard()
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens tag impacts and self-experiments")
                 }
                 .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 32)
             }

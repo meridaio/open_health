@@ -14,7 +14,7 @@ w.fetch = async url => {
   requests.push(url);
   return { ok: true, json: async () => ({ minutes: 15, bins: [], latest: null }) };
 };
-w.eval(fs.readFileSync('dashboard/web/app.js', 'utf8').replace(/load\(\);\s*$/, '') + '\nwindow.openDayPage = openDayPage; window.toggleLive = toggleLive; window.dayNowFraction = dayNowFraction; window.ridgeSvg = ridgeSvg; window.dayAxis = dayAxis; window.movementSvg = movementSvg; window.renderReadiness = renderReadiness; window.renderResilience = renderResilience;');
+w.eval(fs.readFileSync('dashboard/web/app.js', 'utf8').replace(/load\(\);\s*$/, '') + '\nwindow.openDayPage = openDayPage; window.toggleLive = toggleLive; window.dayNowFraction = dayNowFraction; window.ridgeSvg = ridgeSvg; window.dayAxis = dayAxis; window.movementSvg = movementSvg; window.renderReadiness = renderReadiness; window.renderResilience = renderResilience; window.renderTagsPanel = renderTagsPanel; window.openTagsDialog = openTagsDialog;');
 const start = Date.UTC(2026, 8, 25, 22) / 1000;
 const night = { ymd: '2026-09-25', wake_ymd: '2026-09-26', start_unix: start,
   end_unix: start + 8 * 3600, start: '22:00', end: '06:00', in_bed_h: 8,
@@ -102,6 +102,40 @@ w.renderResilience({
     explanation: 'Building your baseline (2 of 5 nights recorded in the past 14 days).' },
 });
 assert(!resPanel.hidden && resPanel.textContent.includes('2 of 5 nights'));
+// Tags, daily journal, impact analytics, and experiments render cleanly.
+const tagsData = {
+  entries_by_day: { '2026-09-26': [{ id: 't1', day: '2026-09-26', tag: 'late_meal', label: 'Late meal', note: '21:30 dinner' }] },
+  notes_by_day: { '2026-09-26': 'Travel evening' },
+  catalog: [{ slug: 'late_meal', label: 'Late meal', builtin: true, count: 4 }],
+  min_samples: 3, baseline_window_days: 60,
+  impacts: [
+    { tag: 'late_meal', label: 'Late meal', tagged_days: 5, min_samples: 3, sufficient_data: true,
+      metrics: [{ key: 'rhr_bpm', label: 'Lowest HR', unit: 'bpm', alignment: 'next_night', n: 5, baseline_n: 12, mean_delta: 4.2, median_delta: 4.0, p_value: 0.04, cohens_d: 1.1, confidence: 'medium', direction: 'worse' }] },
+    { tag: 'sauna', label: 'Sauna', tagged_days: 2, min_samples: 3, sufficient_data: false, metrics: [] },
+  ],
+  experiments: [{
+    id: 'e1', name: 'Dry week', tag: 'alcohol', tag_label: 'Alcohol', start_day: '2026-09-20', end_day: '2026-09-26',
+    baseline_days: 14, status: 'active', elapsed_days: 7, total_days: 7, tagged_days_in_window: 0,
+    metrics: [{ key: 'hrv_ms', label: 'HRV', unit: 'ms', intervention_n: 7, intervention_mean: 60, baseline_mean: 52, delta: 8, direction: 'better' }],
+  }],
+};
+w.renderTagsPanel({ ...data, tags: tagsData });
+const tagsPanel = w.document.querySelector('#tags-panel');
+assert(!tagsPanel.hidden && tagsPanel.textContent.includes('Late meal') && tagsPanel.textContent.includes('+4.2 bpm') && tagsPanel.textContent.includes('medium'));
+w.openDayPage({ ...data, tags: tagsData }, '2026-09-26');
+const journalSec = w.document.querySelector('#sec-journal');
+assert(journalSec && journalSec.textContent.includes('Late meal') && journalSec.textContent.includes('21:30 dinner'));
+assert.equal(journalSec.querySelector('textarea').value, 'Travel evening');
+if (!w.HTMLDialogElement.prototype.showModal) {
+  w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  w.HTMLDialogElement.prototype.close = function () { this.open = false; };
+}
+w.openTagsDialog({ ...data, tags: tagsData }, 'impacts');
+const tagsDlg = w.document.querySelector('#tags-dialog');
+assert(tagsDlg && tagsDlg.textContent.includes('2/3 nights needed') && tagsDlg.textContent.includes('+4.2 bpm'));
+w.openTagsDialog({ ...data, tags: tagsData }, 'experiments');
+assert(tagsDlg.textContent.includes('Dry week') && tagsDlg.textContent.includes('+8.0 ms'));
+tagsDlg.close();
 // Readiness shows the newest morning, and an earlier one when picked; unknown stats say what they need.
 const stat = (key, score, grade) => ({ key, score, grade, note: score == null ? null : `${key} note` });
 const readiness = [
