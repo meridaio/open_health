@@ -126,7 +126,7 @@ struct RestModeBanner: View {
                             }
                         }
                     } label: {
-                        ActionLabel(title: ending ? "Ending…" : "End Rest Mode", minHeight: 34)
+                        ActionLabel(title: ending ? "Ending…" : "End Rest Mode", prominent: true, minHeight: 34)
                     }
                     .glassButton(prominent: true)
                     .disabled(ending)
@@ -184,7 +184,7 @@ struct RestModePromptCard: View {
                     }
                 }
             } label: {
-                ActionLabel(title: saving ? "Enabling…" : "Enable Rest Mode", icon: "bed.double", minHeight: 36)
+                ActionLabel(title: saving ? "Enabling…" : "Enable Rest Mode", icon: "bed.double", prominent: true, minHeight: 36)
             }
             .glassButton(prominent: true)
             .disabled(saving)
@@ -250,7 +250,7 @@ struct RestModeControlsView: View {
                         }
 
                         Button(action: savePeriod) {
-                            ActionLabel(title: busy ? "Saving…" : "Save Rest Mode", icon: "checkmark", minHeight: 38)
+                            ActionLabel(title: busy ? "Saving…" : "Save Rest Mode", icon: "checkmark", prominent: true, minHeight: 38)
                         }
                         .glassButton(prominent: true)
                         .disabled(busy)
@@ -596,7 +596,9 @@ struct CircadianDetailView: View {
     let circadian: CircadianSummary
 
     private var sriScores: [Double] { circadian.sri.history.map(\.score) }
-    private var nadirMinutes: [Double] { circadian.temp_nadir.history.map(\.minute_of_day) }
+    private var nadirMinutes: [Double] {
+        circadian.temp_nadir.history.map { $0.minute_of_day < 720 ? $0.minute_of_day + 1440 : $0.minute_of_day }
+    }
 
     var body: some View {
         ZStack {

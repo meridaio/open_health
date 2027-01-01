@@ -919,7 +919,8 @@ function openCircadianDialog(c) {
   }
   const sri = c.sri || {}, con = c.consistency || {}, nadir = c.temp_nadir || {}, bw = c.bedtime_window || {};
   const sriScores = (sri.history || []).map((p) => p.score).filter((x) => x != null);
-  const nadirMins = (nadir.history || []).map((p) => p.minute_of_day).filter((x) => x != null);
+  const nadirMins = (nadir.history || []).map((p) => p.minute_of_day).filter((x) => x != null)
+    .map((m) => (m < 720 ? m + 1440 : m));
   const kv = (k, v, s = "") => `<div class="circ-kv"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div>${s ? `<div class="s">${esc(s)}</div>` : ""}</div>`;
   dlg.innerHTML = `<form method="dialog">
     <div class="sd-detail-head">
