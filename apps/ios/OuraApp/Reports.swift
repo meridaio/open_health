@@ -619,19 +619,28 @@ struct SleepScoreCard: View {
     let score: SleepScore
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(score.components) { component in
+                let napTag = (component.key == "duration" && (score.nap_min ?? 0) > 0)
+                    ? " (+\(napDurationText(score.nap_min ?? 0)) nap)"
+                    : ""
                 HStack(spacing: 14) {
                     Text(component.grade ?? "–")
                         .font(Obs.prose(24, .semibold)).foregroundStyle(Obs.grade(component.grade))
                         .frame(width: 24)
-                    Text(Obs.sentence(component.label)).font(Obs.prose(17)).foregroundStyle(Obs.ink)
+                    Text(Obs.sentence(component.label) + napTag).font(Obs.prose(17)).foregroundStyle(Obs.ink)
                     Spacer()
                     Text("\(Int(component.score))").font(Obs.mono(17, .semibold)).foregroundStyle(Obs.ink)
                 }
                 .padding(.vertical, 11)
                 .accessibilityElement(children: .combine)
                 if component.id != score.components.last?.id { Rectangle().fill(Obs.rule).frame(height: 1) }
+            }
+            if let napMin = score.nap_min, napMin > 0 {
+                let bonus = Int((score.nap_bonus_pts ?? 0).rounded())
+                Text("Includes \(napDurationText(napMin)) confirmed nap\(bonus > 0 ? " (+\(bonus) pts)" : "").")
+                    .font(Obs.mono(12)).foregroundStyle(Obs.muted)
+                    .padding(.top, 8)
             }
         }
         .obsCard()
@@ -1018,11 +1027,13 @@ struct SleepReport: View {
     }
 
     var body: some View {
+        let dayNaps = s.naps(forDay: day)
         if let n = s.night(forDay: day) {
             let metrics = (n.hypnogram.flatMap { st in Sleep.metrics(Sleep.isFinalStaging(n.staging_source) ? st : Sleep.smooth(st, 5), inBedS: n.durationS) })
             let asleepH = metrics.map { $0.asleepMin / 60 }
 
             let slept = [asleepH.map { String(format: "%.1f h asleep", $0) },
+                         (n.sleep_score?.nap_min).flatMap { $0 > 0 ? "+\(napDurationText($0)) nap" : nil },
                          n.efficiency.map { "\(Int($0))% efficiency" }].compactMap { $0 }
             GradeHero(grade: n.sleep_score?.grade, score: n.sleep_score?.score, title: "Sleep",
                       detail: slept.isEmpty ? "No score for this night" : slept.joined(separator: ", "))
@@ -1049,6 +1060,8 @@ struct SleepReport: View {
                 if editingBedtime { bedtimeEditor(n) }
             }
             .obsCard()
+
+            if !dayNaps.isEmpty { DayNapsSection(naps: dayNaps) }
 
             if let score = n.sleep_score { SleepScoreCard(score: score) }
 
@@ -1103,6 +1116,8 @@ struct SleepReport: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .obsCard()
             }
+        } else if !dayNaps.isEmpty {
+            DayNapsSection(naps: dayNaps)
         } else {
             Text("No sleep recorded for this night.").font(Obs.mono(13)).foregroundStyle(Obs.ink2)
         }

@@ -14,6 +14,7 @@
 //! `docs/clients.md`.
 
 pub mod hourly_hr;
+pub mod naps;
 pub mod open_staging;
 pub mod readiness;
 pub mod research_export;
@@ -22,6 +23,8 @@ pub mod sleep_score;
 pub mod stress;
 pub mod symptoms;
 pub mod workout_metrics;
+
+pub use naps::{nap_decisions_path, read_nap_decisions, write_nap_decision};
 
 /// An unanchored ring-clock epoch at least this long is worth a warning.
 const UNANCHORED_WARN_H: f64 = 12.0;
@@ -1991,7 +1994,12 @@ pub fn build_summary(
     let mut ring_sleep_state: Vec<(i64, i64)> = Vec::new();
     let mut latest_hr: Option<(f64, f64)> = None; // (wall-clock unix, bpm)
     let mut all_hrv_samples: Vec<(f64, f64)> = Vec::new();
+    let mut all_hr_samples: Vec<(f64, f64)> = Vec::new();
     let mut all_green_beats: Vec<(f64, f64)> = Vec::new();
+    let mut all_motion_samples: Vec<(f64, f64)> = Vec::new();
+    let mut all_temp_samples: Vec<(f64, f64)> = Vec::new();
+    let mut sleep_state_unix: Vec<(f64, i64)> = Vec::new();
+    let mut sleep_support_unix: Vec<f64> = Vec::new();
     let mut present_recent = std::collections::HashSet::new();
     // "recent" = within 10 days of the newest data, measured in wall-clock so it never
     // sweeps in an older epoch that happens to share a high raw ds.
@@ -2062,11 +2070,38 @@ pub fn build_summary(
                 | "sleep_period_information_2"
         ) {
             sleep_support.push((*ds, *cu));
+            if dated {
+                sleep_support_unix.push(unix_s_at(*ds, *cu));
+            }
         }
         if n == "sleep_period_information_2" {
             if let Ok(v) = serde_json::from_str::<Value>(jstr) {
                 if let Some(state) = v["sleep_state"].as_i64() {
                     ring_sleep_state.push((*ds, state));
+                    if dated {
+                        sleep_state_unix.push((unix_s_at(*ds, *cu), state));
+                    }
+                }
+            }
+        }
+        if n == "motion_event" {
+            if let Ok(v) = serde_json::from_str::<Value>(jstr) {
+                if let Some(s) = v["motion_seconds"].as_f64() {
+                    all_motion_samples.push((unix_s_at(*ds, *cu), s));
+                }
+            }
+        }
+        if matches!(n, "temp_event" | "sleep_temp_event") {
+            if let Ok(v) = serde_json::from_str::<Value>(jstr) {
+                if let Some(a) = v["temps_c"].as_array() {
+                    if let Some(max_c) = a
+                        .iter()
+                        .filter_map(Value::as_f64)
+                        .filter(|&c| (15.0..=45.0).contains(&c))
+                        .reduce(f64::max)
+                    {
+                        all_temp_samples.push((unix_s_at(*ds, *cu), max_c));
+                    }
                 }
             }
         }
@@ -2076,13 +2111,21 @@ pub fn build_summary(
         if n == "green_ibi_quality_event" {
             if let Ok(v) = serde_json::from_str::<Value>(jstr) {
                 let at = unix_s_at(*ds, *cu);
-                if let Some(bpm) = v["hr_bpm"]
-                    .as_array()
-                    .and_then(|values| values.iter().rev().find_map(Value::as_f64))
-                    .filter(|bpm| (30.0..=240.0).contains(bpm))
-                {
-                    if latest_hr.map_or(true, |(current, _)| at > current) {
-                        latest_hr = Some((at, bpm));
+                if let Some(arr) = v["hr_bpm"].as_array() {
+                    for val in arr.iter().filter_map(Value::as_f64) {
+                        if (30.0..=240.0).contains(&val) {
+                            all_hr_samples.push((at, val));
+                        }
+                    }
+                    if let Some(bpm) = arr
+                        .iter()
+                        .rev()
+                        .find_map(Value::as_f64)
+                        .filter(|bpm| (30.0..=240.0).contains(bpm))
+                    {
+                        if latest_hr.map_or(true, |(current, _)| at > current) {
+                            latest_hr = Some((at, bpm));
+                        }
                     }
                 }
                 stress::extract_green_beats(at, &v, &mut all_green_beats);
@@ -2094,6 +2137,13 @@ pub fn build_summary(
                 if let Some(a) = v["rmssd_ms"].as_array() {
                     for (sample_ds, val) in packed_series(*ds, a, step_ds).filter(|&(_, val)| val > 0.0) {
                         all_hrv_samples.push((unix_s_at(sample_ds, *cu), val));
+                    }
+                }
+                if let Some(a) = v["hr_bpm"].as_array() {
+                    for (sample_ds, val) in packed_series(*ds, a, step_ds)
+                        .filter(|&(_, val)| (30.0..=240.0).contains(&val))
+                    {
+                        all_hr_samples.push((unix_s_at(sample_ds, *cu), val));
                     }
                 }
             }
@@ -2348,7 +2398,6 @@ pub fn build_summary(
             hyps.insert(key, ours);
         }
     }
-    staging_cache.save();
 
     nights.sort_by(|a, b| {
         unix_s_at(a.start_ds, a.captured_unix)
@@ -2376,6 +2425,12 @@ pub fn build_summary(
     let mut asleep_by_day: std::collections::BTreeMap<i64, i32> = Default::default();
     let mut incomplete_sleep_days = std::collections::BTreeSet::new();
     let mut mornings: std::collections::BTreeMap<i64, readiness::Morning> = Default::default();
+    // Longest scored night per wake day: `(nights_json index, in_bed_s, NightInput)` so
+    // confirmed same-day naps can credit its duration component monotonically.
+    let mut primary_night_by_day: std::collections::BTreeMap<
+        i64,
+        (usize, f64, Option<sleep_score::NightInput>),
+    > = Default::default();
     // (wake date, biomarkers) per night, oldest first — the Symptom Radar input.
     let mut nightly_biomarkers: Vec<(String, symptoms::NightBiomarkers)> = Vec::new();
     // Causal personal baselines for the sleep score's physiology component: for each
@@ -2575,30 +2630,42 @@ pub fn build_summary(
             "autonomic": autonomic,
             // A score whose every threshold traces to a paper rather than to a fit
             // against Oura's own number. See `sleep_score`.
-            "sleep_score": if complete_staging { sleep_score::score_night(sleep_score::NightInput {
-                asleep_min: (asleep_s > 0).then(|| asleep_s as f64 / 60.0),
-                efficiency_pct: hyp.and_then(|h| h["efficiency_pct"].as_f64()),
-                onset_latency_min: metrics["sol_min"].as_f64(),
-                waso_min: metrics["waso_min"].as_f64(),
-                long_awakenings: metrics["long_awakenings"].as_f64(),
-                deep_pct: deep_pct_val.as_f64(),
-                rem_pct: rem_pct_val.as_f64(),
-                rhr: night_rhr,
-                rhr_baseline,
-                hrv_ms: night_hrv,
-                hrv_baseline,
-                age: demo.age,
-            }) } else { Value::Null },
+            "sleep_score": Value::Null,
             "breath_rate": night_breath.map(|b| (b * 10.0).round() / 10.0),
         });
+        let score_input = complete_staging.then(|| sleep_score::NightInput {
+            asleep_min: (asleep_s > 0).then(|| asleep_s as f64 / 60.0),
+            nap_asleep_min: None,
+            efficiency_pct: hyp.and_then(|h| h["efficiency_pct"].as_f64()),
+            onset_latency_min: metrics["sol_min"].as_f64(),
+            waso_min: metrics["waso_min"].as_f64(),
+            long_awakenings: metrics["long_awakenings"].as_f64(),
+            deep_pct: deep_pct_val.as_f64(),
+            rem_pct: rem_pct_val.as_f64(),
+            rhr: night_rhr,
+            rhr_baseline,
+            hrv_ms: night_hrv,
+            hrv_baseline,
+            age: demo.age,
+        });
+        if let Some(inp) = score_input {
+            night_json["sleep_score"] = sleep_score::score_night(inp);
+        }
         night_json["stages_5min"] = json!(stages_5min);
         night_json["stages_t0_unix"] = json!(stages_t0_unix);
         night_json["staging_confidence_pct"] = hyp.map_or(Value::Null, |h| h["confidence_pct"].clone());
         night_json["staging_reference"] = hyp.map_or(Value::Null, |h| h["reference"].clone());
+        let wake_day = (end_unix as i64 + offset_seconds(tz)).div_euclid(86_400);
+        let in_bed_s = (nt.end_ds - nt.start_ds) as f64 / 10.0;
+        let night_idx = nights_json.len();
+        let update_primary = primary_night_by_day
+            .get(&wake_day)
+            .map_or(true, |(_, best_s, _)| in_bed_s > *best_s);
+        if update_primary {
+            primary_night_by_day.insert(wake_day, (night_idx, in_bed_s, score_input));
+        }
         if is_main_sleep {
             // The longest sleep of a morning speaks for the day, as it does in both clients.
-            let wake_day = (end_unix as i64 + offset_seconds(tz)).div_euclid(86_400);
-            let in_bed_s = (nt.end_ds - nt.start_ds) as f64 / 10.0;
             let entry = mornings.entry(wake_day).or_default();
             if in_bed_s > entry.in_bed_s {
                 *entry = readiness::Morning {
@@ -2629,10 +2696,6 @@ pub fn build_summary(
             ));
         }
     }
-    nights_json.reverse();
-
-    asleep_by_day.retain(|day, _| !incomplete_sleep_days.contains(day));
-    let sleep_debt = sleep_debt_summary(&asleep_by_day);
 
     // Symptom signs for the most recent night, judged against the nights before it.
     // `nights` is oldest-first, so the last entry is tonight and everything before it
@@ -2784,15 +2847,7 @@ pub fn build_summary(
         .collect::<serde_json::Map<_, _>>()
         .into();
 
-    let readiness = readiness::days(&readiness::Inputs {
-        mornings: &mornings,
-        movement: &movement,
-        debt_min: &|day| sleep_debt_on(&asleep_by_day, day),
-        age: demo.age,
-        female: demo.sex == 'F',
-    });
-
-    let sleep_windows: Vec<(f64, f64)> = nights
+    let night_windows: Vec<(f64, f64)> = nights
         .iter()
         .map(|nt| {
             (
@@ -2801,6 +2856,158 @@ pub fn build_summary(
             )
         })
         .collect();
+    let ring_sleep_runs_unix: Vec<(f64, f64)> = ring_sleeps
+        .iter()
+        .filter(|r| is_dated(r.start_ds, r.captured_unix) && is_dated(r.end_ds, r.captured_unix))
+        .map(|r| {
+            (
+                unix_s_at(r.start_ds, r.captured_unix),
+                unix_s_at(r.end_ds, r.captured_unix),
+            )
+        })
+        .collect();
+    let nocturnal_rhr_by_day: std::collections::BTreeMap<i64, f64> = mornings
+        .iter()
+        .filter_map(|(&day, m)| m.lowest_hr.map(|rhr| (day, rhr)))
+        .collect();
+    let nap_decisions = read_nap_decisions(db);
+    let mut detected_naps = naps::detect(&naps::Inputs {
+        tz,
+        night_windows: &night_windows,
+        ring_sleep_runs: &ring_sleep_runs_unix,
+        sleep_state_samples: &sleep_state_unix,
+        sleep_support_times: &sleep_support_unix,
+        met_by_utc_min: &met_by_utc_min,
+        motion_samples: &all_motion_samples,
+        hr_samples: &all_hr_samples,
+        hrv_samples: &all_hrv_samples,
+        temp_samples: &all_temp_samples,
+        nocturnal_rhr_by_day: &nocturnal_rhr_by_day,
+        decisions: &nap_decisions,
+    });
+
+    // Optional neural staging for detected naps >= 20 min that have sufficient pulse data.
+    let stageable_indices: Vec<usize> = detected_naps
+        .iter()
+        .enumerate()
+        .filter(|(_, nap)| {
+            nap.status != naps::NapStatus::Dismissed && nap.duration_min >= 20.0
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if !stageable_indices.is_empty() {
+        let mut nap_streams: Vec<open_staging::Streams> = Vec::new();
+        nap_streams.resize_with(stageable_indices.len(), Default::default);
+        for (ds, tag, jstr, cu) in &events {
+            let n = name_of(*tag);
+            if !matches!(
+                n,
+                "ibi_and_amplitude_event" | "green_ibi_quality_event" | "sleep_acm_period"
+            ) || !is_dated(*ds, *cu)
+            {
+                continue;
+            }
+            let at = unix_s_at(*ds, *cu);
+            let matching: Vec<usize> = stageable_indices
+                .iter()
+                .enumerate()
+                .filter(|(_, &nap_i)| {
+                    let nap = &detected_naps[nap_i];
+                    at >= nap.start_unix - 60.0 && at <= nap.end_unix + 60.0
+                })
+                .map(|(slot, _)| slot)
+                .collect();
+            if matching.is_empty() {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(jstr) else {
+                continue;
+            };
+            let unix_ds = (at * 10.0).round() as i64;
+            for slot in matching {
+                nap_streams[slot].push(n, unix_ds, &v);
+            }
+        }
+        for (slot, &nap_i) in stageable_indices.iter().enumerate() {
+            let nap = &mut detected_naps[nap_i];
+            let s_ds = (nap.start_unix * 10.0).round() as i64;
+            let e_ds = (nap.end_unix * 10.0).round() as i64;
+            if let Some(staged) = staging_cache.stage(&nap_streams[slot], s_ds, e_ds, 0, demo.age) {
+                if let Some(stages_arr) = staged["stages"].as_array() {
+                    let stages: Vec<i64> = stages_arr.iter().filter_map(Value::as_i64).collect();
+                    if !stages.is_empty() {
+                        let asleep_epochs = stages.iter().filter(|&&c| (1..=3).contains(&c)).count();
+                        nap.staged = true;
+                        nap.asleep_min = (asleep_epochs as f64 * 0.5).round().max(1.0);
+                        nap.deep_pct = staged["deep_pct"].as_f64();
+                        nap.light_pct = staged["light_pct"].as_f64();
+                        nap.rem_pct = staged["rem_pct"].as_f64();
+                        nap.wake_pct = staged["wake_pct"].as_f64();
+                        nap.stages_5min = Some(aggregate_30s_to_5min(&stages));
+                    }
+                }
+            }
+        }
+    }
+    staging_cache.save();
+
+    // Confirmed naps credit: (1) Sleep Score duration (monotonic), (2) Sleep Debt &
+    // Readiness Rest, and (3) Daytime Stress exclusion. Pending/dismissed naps never
+    // alter scores, while pending naps report their estimated Sleep Score boost.
+    let mut confirmed_nap_min_by_day: std::collections::BTreeMap<i64, f64> = Default::default();
+    let mut sleep_windows = night_windows;
+    for nap in &detected_naps {
+        if nap.status == naps::NapStatus::Confirmed {
+            *confirmed_nap_min_by_day.entry(nap.wake_day).or_insert(0.0) += nap.asleep_min;
+            let asleep_s = (nap.asleep_min * 60.0).round() as i32;
+            if asleep_s > 0 {
+                *asleep_by_day.entry(nap.wake_day).or_default() += asleep_s;
+            }
+            sleep_windows.push((nap.start_unix, nap.end_unix));
+        }
+    }
+    for (&wake_day, &nap_min) in &confirmed_nap_min_by_day {
+        if let Some((idx, _, Some(base_input))) = primary_night_by_day.get(&wake_day) {
+            let credited = sleep_score::score_night(sleep_score::NightInput {
+                nap_asleep_min: Some(nap_min),
+                ..*base_input
+            });
+            if let Some(m) = mornings.get_mut(&wake_day) {
+                m.sleep_score = credited["score"].as_f64();
+            }
+            nights_json[*idx]["sleep_score"] = credited;
+        }
+    }
+    for nap in &mut detected_naps {
+        if nap.status == naps::NapStatus::Pending {
+            if let Some((_, _, Some(base_input))) = primary_night_by_day.get(&nap.wake_day) {
+                let mut current = *base_input;
+                if let Some(&already) = confirmed_nap_min_by_day.get(&nap.wake_day) {
+                    current.nap_asleep_min = Some(already);
+                }
+                nap.estimated_sleep_score_delta =
+                    Some(sleep_score::estimate_nap_score_delta(current, nap.asleep_min));
+            }
+        }
+    }
+    nights_json.reverse();
+    let naps_json: Vec<Value> = detected_naps
+        .iter()
+        .rev()
+        .map(naps::DetectedNap::to_json)
+        .collect();
+
+    asleep_by_day.retain(|day, _| !incomplete_sleep_days.contains(day));
+    let sleep_debt = sleep_debt_summary(&asleep_by_day);
+
+    let readiness = readiness::days(&readiness::Inputs {
+        mornings: &mornings,
+        movement: &movement,
+        debt_min: &|day| sleep_debt_on(&asleep_by_day, day),
+        age: demo.age,
+        female: demo.sex == 'F',
+    });
+
     let stress_out = stress::build(&stress::Inputs {
         tz,
         sleep_windows: &sleep_windows,
@@ -3084,6 +3291,7 @@ pub fn build_summary(
         "device": device,
         "profile": demo.to_json(),
         "nights": nights_json,
+        "naps": naps_json,
         "sleep_debt": sleep_debt,
         // Graded stats per morning, oldest first. See `readiness`.
         "readiness": readiness,
@@ -4339,6 +4547,184 @@ mod tests {
             .find(|i| i["name"] == "Stress / resilience")
             .unwrap();
         assert_eq!(insight["status"], "live", "{insight}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn daytime_nap_confirmation_credits_sleep_score_and_preserves_short_bedtimes() {
+        let dir = std::env::temp_dir().join(format!(
+            "open_health_nap_e2e_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("oura.db");
+
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE events (
+                id INTEGER PRIMARY KEY,
+                session_id TEXT,
+                tag INTEGER,
+                name TEXT,
+                ring_timestamp INTEGER,
+                body BLOB,
+                decoded_json TEXT,
+                captured_unix INTEGER
+            );
+            CREATE TABLE sync_sessions (
+                id TEXT PRIMARY KEY,
+                started_unix INTEGER,
+                finished_unix INTEGER,
+                ring_serial TEXT,
+                hardware_id TEXT,
+                firmware TEXT,
+                api_version TEXT,
+                mac TEXT,
+                event_count INTEGER,
+                next_cursor INTEGER
+            );",
+        )
+        .unwrap();
+
+        let anchor_unix: i64 = 1_771_200_000; // 2026-02-16 00:00:00 UTC
+        let hour: i64 = 36_000;
+        let day: i64 = 24 * hour;
+        let add = |tag: i64, name: &str, ds: i64, decoded: Value| {
+            conn.execute(
+                "INSERT INTO events (session_id, tag, name, ring_timestamp, body, decoded_json, captured_unix)
+                 VALUES ('S1', ?1, ?2, ?3, X'00', ?4, ?5)",
+                rusqlite::params![tag, name, ds, decoded.to_string(), anchor_unix + 3 * 86_400],
+            )
+            .unwrap();
+        };
+        add(0x42, "time_sync", 0, json!({ "unix_time": anchor_unix }));
+
+        let mut events: Vec<(i64, i64, &str, Value)> = Vec::new();
+        // Day 0: short 2.5h bedtime_period (must stay in nights[], NEVER reclassified as a nap)
+        events.push((
+            2 * hour + 18_000,
+            0x76,
+            "bedtime_period",
+            json!({ "bedtime_start_ds": 0, "bedtime_end_ds": 2 * hour + 18_000 }),
+        ));
+
+        // Day 1: 6.0h main sleep (00:00–06:00) with complete ring stages (all light/deep/REM)
+        let d1 = day;
+        let bed_end = d1 + 6 * hour;
+        let mut phases = Vec::new();
+        for i in 0..720 {
+            phases.push(if i < 120 { "deep" } else if i < 280 { "rem" } else { "light" });
+        }
+        events.push((
+            d1 + 3 * hour,
+            0x5d,
+            "hrv_event",
+            json!({ "hr_bpm": [50, 49, 48], "rmssd_ms": [58, 60, 62], "interval_min": 5 }),
+        ));
+        events.push((
+            bed_end,
+            0x5a,
+            "sleep_phase_data",
+            json!({ "header": 0, "phases": phases }),
+        ));
+        events.push((
+            bed_end,
+            0x76,
+            "bedtime_period",
+            json!({ "bedtime_start_ds": d1, "bedtime_end_ds": bed_end }),
+        ));
+        // Awake sedentary morning 09:00–12:00 (MET 1.25, HR 72, HRV 40)
+        events.push((
+            d1 + 9 * hour,
+            0x50,
+            "activity_information",
+            json!({ "met": vec![1.25f64; 180] }),
+        ));
+        for h_off in 0..3 {
+            events.push((
+                d1 + (10 + h_off) * hour,
+                0x5d,
+                "hrv_event",
+                json!({ "hr_bpm": vec![72u32; 12], "rmssd_ms": vec![40u32; 12], "interval_min": 5 }),
+            ));
+        }
+        // Afternoon nap 14:00–14:45 (45 min): MET 0.93, motion 0, HR 54, HRV 60
+        events.push((
+            d1 + 14 * hour,
+            0x50,
+            "activity_information",
+            json!({ "met": vec![0.93f64; 45] }),
+        ));
+        for m in 0..45 {
+            events.push((
+                d1 + 14 * hour + m * 600 + 300,
+                0x47,
+                "motion_event",
+                json!({ "motion_seconds": 0.0 }),
+            ));
+        }
+        events.push((
+            d1 + 14 * hour + 45 * 600,
+            0x5d,
+            "hrv_event",
+            json!({ "hr_bpm": vec![54u32; 9], "rmssd_ms": vec![60u32; 9], "interval_min": 5 }),
+        ));
+
+        events.sort_by_key(|e| e.0);
+        for (ds, tag, name, decoded) in events {
+            add(tag, name, ds, decoded);
+        }
+        drop(conn);
+
+        // 1. Before confirmation: short bedtime_period stays in nights[]; nap is pending and
+        //    does NOT alter Sleep Score yet, while previewing positive score delta.
+        let s1 = build_summary(&db, 0.0, &NoModelRunner).unwrap();
+        let nights1 = s1["nights"].as_array().unwrap();
+        assert_eq!(nights1.len(), 2, "short 2.5h bedtime_period must remain in nights[]");
+        let naps1 = s1["naps"].as_array().unwrap();
+        assert_eq!(naps1.len(), 1, "expected 1 auto-detected daytime nap: {naps1:?}");
+        assert_eq!(naps1[0]["status"], "pending");
+        let est_delta = naps1[0]["estimated_sleep_score_delta"].as_f64().unwrap();
+        assert!(est_delta > 0.0, "expected positive preview delta: {}", naps1[0]);
+        let score_before = nights1[0]["sleep_score"]["score"].as_f64().unwrap();
+        assert!(nights1[0]["sleep_score"].get("nap_min").is_none());
+        let stress_before = s1["stress"]["daily"]["2026-02-17"]["valid_samples"]
+            .as_u64()
+            .unwrap();
+
+        // 2. Confirm nap: Sleep Score increases by est_delta, nap_min is credited, and
+        //    confirmed nap window is excluded from daytime stress.
+        let nap_id = naps1[0]["id"].as_str().unwrap().to_string();
+        let nap_s = naps1[0]["start_unix"].as_i64().unwrap();
+        let nap_e = naps1[0]["end_unix"].as_i64().unwrap();
+        write_nap_decision(&db, &nap_id, "confirm", Some(nap_s), Some(nap_e)).unwrap();
+
+        let s2 = build_summary(&db, 0.0, &NoModelRunner).unwrap();
+        let naps2 = s2["naps"].as_array().unwrap();
+        assert_eq!(naps2[0]["status"], "confirmed");
+        let score_after = s2["nights"][0]["sleep_score"]["score"].as_f64().unwrap();
+        assert_eq!(score_after - score_before, est_delta);
+        assert!(s2["nights"][0]["sleep_score"]["nap_min"].as_f64().unwrap() > 0.0);
+        assert_eq!(s2["nights"][0]["sleep_score"]["nap_bonus_pts"], est_delta);
+        let stress_after = s2["stress"]["daily"]["2026-02-17"]["valid_samples"]
+            .as_u64()
+            .unwrap();
+        assert!(
+            stress_after < stress_before,
+            "confirmed nap must be excluded from daytime stress ({stress_before} -> {stress_after})"
+        );
+
+        // 3. Dismiss nap: Sleep Score and stress revert cleanly.
+        write_nap_decision(&db, &nap_id, "dismiss", Some(nap_s), Some(nap_e)).unwrap();
+        let s3 = build_summary(&db, 0.0, &NoModelRunner).unwrap();
+        assert_eq!(s3["naps"][0]["status"], "dismissed");
+        assert_eq!(s3["nights"][0]["sleep_score"]["score"].as_f64().unwrap(), score_before);
+        assert_eq!(
+            s3["stress"]["daily"]["2026-02-17"]["valid_samples"].as_u64().unwrap(),
+            stress_before
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

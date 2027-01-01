@@ -32,6 +32,7 @@ each is ported; this index is the status table.
 | Cycle prediction / tracking | `cycle_prediction_calculate @ 0x1e2864`, `cycle_tracking_calculate @ 0x1e4244` | - | ◐ day-type thresholds + 0.18–0.30 sine band recovered; fit_sin/sine_from_range unresolved - deferred |
 | **Sleep hypnogram, our own model** | none: trained by us on public sleep-lab data | `crates/oura-sleep` | ✅ what the apps show when a night has enough pulse (see [open-sleep-staging.md](open-sleep-staging.md)) |
 | **Daytime Stress & Resilience** | none: open, baseline-relative HRV & 14-day recovery model | `crates/oura-summary/src/stress.rs` | ✅ shared across iOS & web, zero `.pt` models (see [daytime-stress-resilience.md](daytime-stress-resilience.md)) |
+| **Daytime Nap Detection & Sleep Score Credit** | none: two-tier additive ring-signal + daytime physiological detector | `crates/oura-summary/src/naps.rs`, `sleep_score.rs` | ✅ shared across iOS & web, confirm/dismiss in `nap_decisions.json` (see [nap-detection.md](nap-detection.md)) |
 | **Sleep hypnogram (staging)** | NSSA PyTorch model (`sleepstaging_2_6_0`) + native `oura_ops` from libalgos.so - not in ecore | `tools/run_sleep_model.py` | ✅ official pipeline reproduced (see [sleep-staging.md](sleep-staging.md)) |
 
 ## Device vs cloud (corrected)

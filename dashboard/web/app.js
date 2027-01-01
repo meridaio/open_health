@@ -316,6 +316,7 @@ function wakeYmd(n) {
 function dayKeys(d) {
   const set = new Set();
   (d.nights || []).forEach((n) => { const w = wakeYmd(n); if (w) set.add(w); });
+  (d.naps || []).forEach((nap) => { if (nap && nap.status !== "dismissed" && nap.wake_ymd) set.add(nap.wake_ymd); });
   Object.keys(d.activity_profile || {}).forEach((k) => set.add(k));
   Object.keys(d.activity_daily || {}).forEach((k) => set.add(k));
   Object.keys((d.stress && d.stress.daily) || {}).forEach((k) => set.add(k));
@@ -329,6 +330,99 @@ function nightForDay(d, ymd) {
   const cands = (d.nights || []).filter((n) => wakeYmd(n) === ymd);
   if (cands.length) return cands.reduce((a, b) => ((b.in_bed_h || 0) > (a.in_bed_h || 0) ? b : a));
   return (d.nights || []).find((n) => n.ymd == null && (n.date || "").endsWith(ymd.slice(5))) || null;
+}
+
+function napsForDay(d, ymd) {
+  return (d.naps || [])
+    .filter((nap) => nap && nap.wake_ymd === ymd && nap.status !== "dismissed")
+    .sort((a, b) => (a.start_unix || 0) - (b.start_unix || 0));
+}
+
+function fmtNapDuration(min) {
+  const m = Math.max(0, Math.round(min || 0));
+  const h = Math.floor(m / 60), r = m % 60;
+  return h > 0 ? (r > 0 ? `${h}h ${r}m` : `${h}h`) : `${m}m`;
+}
+
+async function submitNapDecision(nap, action, reopenYmd = null) {
+  try {
+    const res = await (await postDash("/api/nap", {
+      id: nap.id,
+      action,
+      start_unix: nap.start_unix,
+      end_unix: nap.end_unix,
+    })).json();
+    if (!res.ok) {
+      toast(res.error || "Could not update nap.", "error");
+      return;
+    }
+    toast(action === "confirm" ? "Nap confirmed and added to sleep totals." : "Nap dismissed.", "ok");
+    const fresh = await (await fetch(`/api/summary?tz=${browserTzOffset()}`)).json();
+    if (!fresh.error) {
+      CURRENT_TZ = fresh.tz || 0;
+      await load();
+      if (reopenYmd) openDayPage(fresh, reopenYmd, null, true);
+    }
+  } catch (_) {
+    toast("Couldn't reach the local server.", "error");
+  }
+}
+
+function napPromptEl(nap, reopenYmd = null) {
+  const box = el("div", "nap-prompt");
+  const delta = nap.estimated_sleep_score_delta > 0 ? ` · +${Math.round(nap.estimated_sleep_score_delta)} pts to Sleep Score` : "";
+  const cue = (nap.signals || []).slice(0, 2).join(" · ");
+  box.innerHTML =
+    `<div class="nap-prompt-body">` +
+    `<div class="nap-prompt-title"><span class="nap-badge">Nap detected</span> ${esc(nap.start || "—")}–${esc(nap.end || "—")} · ${fmtNapDuration(nap.duration_min)}${delta}</div>` +
+    (cue ? `<div class="nap-prompt-cue">${esc(cue)}</div>` : "") +
+    `</div>` +
+    `<div class="nap-actions">` +
+    `<button type="button" class="nap-btn nap-confirm">Confirm</button>` +
+    `<button type="button" class="nap-btn nap-dismiss">Dismiss</button>` +
+    `</div>`;
+  box.querySelector(".nap-confirm").addEventListener("click", (e) => {
+    e.stopPropagation();
+    submitNapDecision(nap, "confirm", reopenYmd);
+  });
+  box.querySelector(".nap-dismiss").addEventListener("click", (e) => {
+    e.stopPropagation();
+    submitNapDecision(nap, "dismiss", reopenYmd);
+  });
+  return box;
+}
+
+function napsBlock(d, ymd) {
+  const list = napsForDay(d, ymd);
+  if (!list.length) return null;
+  const wrap = el("div", "nap-section");
+  wrap.append(el("p", "subhead", "Daytime naps"));
+  list.forEach((nap) => {
+    if (nap.status === "pending") {
+      wrap.append(napPromptEl(nap, ymd));
+      return;
+    }
+    const card = el("div", "nap-card");
+    const stats = [
+      `${fmtNapDuration(nap.asleep_min)} asleep`,
+      nap.hr_min != null ? `low HR ${Math.round(nap.hr_min)} bpm` : null,
+      nap.hrv_ms != null ? `HRV ${Math.round(nap.hrv_ms)} ms` : null,
+    ].filter(Boolean).join(" · ");
+    const head = el("div", "nap-card-head");
+    head.innerHTML =
+      `<div><div class="nap-card-title">${esc(nap.start || "—")}–${esc(nap.end || "—")} · ${fmtNapDuration(nap.duration_min)} <span class="nap-pill">Confirmed</span></div>` +
+      `<div class="nap-prompt-cue">${esc(stats)}</div></div>`;
+    const dismiss = el("button", "nap-btn nap-dismiss", "Dismiss");
+    dismiss.type = "button";
+    dismiss.addEventListener("click", () => submitNapDecision(nap, "dismiss", ymd));
+    head.append(dismiss);
+    card.append(head);
+    if (nap.staged && nap.stages_5min && nap.stages_5min.length) {
+      card.append(hypnogram(nap.stages_5min));
+    }
+    wrap.append(card);
+  });
+  return wrap;
 }
 
 // this day's sessions, start rewritten to minutes-past-midnight so openActDetail()
@@ -391,11 +485,15 @@ function dayCard(d, ymd) {
   card.append(el("div", "day-date", dayTitle(ymd)));
 
   const n = nightForDay(d, ymd);
+  const dayNaps = napsForDay(d, ymd);
+  const confirmedNapMin = dayNaps.filter((x) => x.status === "confirmed").reduce((s, x) => s + (x.asleep_min || 0), 0);
+  const pendingDayNaps = dayNaps.filter((x) => x.status === "pending");
   if (n) {
     const sp = el("button", "day-part");
     sp.type = "button";
+    const napTag = confirmedNapMin > 0 ? ` <span class="nap-pill">+${fmtNapDuration(confirmedNapMin)} nap</span>` : "";
     sp.append(el("div", "dp-head",
-      `<span class="dp-tag">Sleep</span><span class="dp-meta">${esc(n.start || "—")}–${esc(n.end || "—")} · ${num(n.in_bed_h)}h${n.sleep_score ? ` · ${gradeHtml(n.sleep_score.grade)} ${num(n.sleep_score.score)}` : ""}</span><span class="dp-chev"></span>`));
+      `<span class="dp-tag">Sleep</span><span class="dp-meta">${esc(n.start || "—")}–${esc(n.end || "—")} · ${num(n.in_bed_h)}h${napTag}${n.sleep_score ? ` · ${gradeHtml(n.sleep_score.grade)} ${num(n.sleep_score.score)}` : ""}</span><span class="dp-chev"></span>`));
     if (n.stages && n.stages.length) sp.append(hypnogram(n.stages_5min || n.stages));
     const comp = el("div", "breakdown");
     const seg = (l, v) => `<span>${l} <b>${num(v)}%</b></span>`;
@@ -404,6 +502,7 @@ function dayCard(d, ymd) {
     sp.addEventListener("click", () => openDayPage(d, ymd, "sleep"));
     card.append(sp);
   }
+  pendingDayNaps.forEach((nap) => card.append(napPromptEl(nap, null)));
 
   const ap = el("button", "day-part");
   ap.type = "button";
@@ -1134,7 +1233,9 @@ function sleepSection(d, ymd, axis, cursor) {
   }
   sec.append(secHead("Sleep", editToggle));
   if (!n) {
-    sec.append(el("div", "ad-muted", "No sleep ended on this day in the ring's data."));
+    const nb = napsBlock(d, ymd);
+    if (nb) sec.append(nb);
+    else sec.append(el("div", "ad-muted", "No sleep ended on this day in the ring's data."));
     return sec;
   }
   const m = n.metrics || {}, s = n.series || {};
@@ -1303,6 +1404,8 @@ function sleepSection(d, ymd, axis, cursor) {
   addLane("temp", "Skin temp", "°C", "var(--light)", 1, s.temp_span || [0, 1]);
   addLane("motion", "Motion", "s", "var(--faint)");
   if (rows.length) sec.append(el("p", "subhead", "Overnight"), tlBox(axis, cursor, rows));
+  const nb = napsBlock(d, ymd);
+  if (nb) sec.append(nb);
   if (!staged) return sec;
 
   if (n.sleep_score) sec.append(...sleepScoreCard(n.sleep_score));
@@ -1351,12 +1454,18 @@ const SCORE_LABELS = {
 function sleepScoreCard(score) {
   const grid = el("div", "metric-grid");
   grid.innerHTML = (score.components || []).map((c) => {
+    const napTag = c.key === "duration" && c.detail && c.detail.nap_min > 0
+      ? ` (+${fmtNapDuration(c.detail.nap_min)} nap)`
+      : "";
     return `<div class="mc"><div class="mc-v">${gradeHtml(c.grade)} ${c.score}</div>` +
-      `<div class="mc-k">${esc(SCORE_LABELS[c.key] || c.key)} · ${Math.round(c.weight * 100)}%</div></div>`;
+      `<div class="mc-k">${esc((SCORE_LABELS[c.key] || c.key) + napTag)} · ${Math.round(c.weight * 100)}%</div></div>`;
   }).join("");
+  const noteText = score.nap_min > 0
+    ? `Includes ${fmtNapDuration(score.nap_min)} confirmed nap${score.nap_bonus_pts > 0 ? ` (+${Math.round(score.nap_bonus_pts)} pts)` : ""}. Each part shows its own score and how much it counts.`
+    : "Each part shows its own score and how much it counts.";
   return [
     el("p", "subhead", `Sleep score · ${gradeHtml(score.grade)} ${score.score}`), grid,
-    el("p", "hr-note", "Each part shows its own score and how much it counts."),
+    el("p", "hr-note", noteText),
   ];
 }
 

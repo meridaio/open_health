@@ -65,6 +65,7 @@ fn main() {
         let efficiency = column(row, "Sleep Efficiency");
         let ours = score_night(NightInput {
             asleep_min: Some(total_sleep_s / 60.0),
+            nap_asleep_min: None,
             efficiency_pct: efficiency,
             onset_latency_min: column(row, "Sleep Latency").map(|s| s / 60.0),
             waso_min: column(row, "Awake Time").map(|s| s / 60.0),

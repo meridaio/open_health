@@ -19,8 +19,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use oura_summary::{
-    bedtime_overrides_path, feature_modes_path, profile_path, write_bedtime_override, ModelInputs,
-    ModelOutputs, ModelRunner,
+    bedtime_overrides_path, feature_modes_path, nap_decisions_path, profile_path,
+    write_bedtime_override, write_nap_decision, ModelInputs, ModelOutputs, ModelRunner,
 };
 // Re-exported so `dashboard::Demographics` (main.rs) and the profile/feature
 // handlers keep working after the summary logic moved into `oura-summary`.
@@ -294,11 +294,12 @@ fn build_summary(db: &Path, tz: f64) -> Result<Value> {
 struct SummaryCache {
     db: PathBuf,
     tz: f64,
-    token: CacheToken, // (db, profile.json, feature_modes.json, bedtime_overrides.json) mtimes
+    token: CacheToken, // (db, profile.json, feature_modes.json, bedtime_overrides.json, nap_decisions.json) mtimes
     value: Arc<Value>,
 }
 
 type CacheToken = (
+    Option<SystemTime>,
     Option<SystemTime>,
     Option<SystemTime>,
     Option<SystemTime>,
@@ -309,13 +310,14 @@ type CacheToken = (
 /// mtimes of every input the summary depends on plus the store decoder version — any
 /// change rebuilds it. Covers a sync (oura.db), a profile edit (profile.json), a
 /// feature toggle (feature_modes.json), a manual bedtime adjustment
-/// (bedtime_overrides.json), and historical decode migrations.
+/// (bedtime_overrides.json), nap decisions (nap_decisions.json), and historical decode migrations.
 fn summary_token(db: &Path) -> CacheToken {
     (
         mtime(db),
         mtime(&profile_path(db)),
         mtime(&feature_modes_path(db)),
         mtime(&bedtime_overrides_path(db)),
+        mtime(&nap_decisions_path(db)),
         oura_store::storage::DECODER_VERSION,
     )
 }
@@ -865,6 +867,20 @@ async fn handle(
                 .await;
             };
             match write_bedtime_override(&db, raw_start_ds, captured_unix, start_ds, end_ds) {
+                Ok(v) => json_resp(&mut sock, &v).await,
+                Err(e) => {
+                    json_resp(&mut sock, &json!({ "ok": false, "error": e.to_string() })).await
+                }
+            }
+        }
+        ("POST", "/api/nap") => {
+            let req =
+                serde_json::from_str::<Value>(body.trim_end_matches('\0')).unwrap_or(Value::Null);
+            let id = req["id"].as_str().unwrap_or("");
+            let action = req["action"].as_str().unwrap_or("");
+            let start_unix = req["start_unix"].as_i64();
+            let end_unix = req["end_unix"].as_i64();
+            match write_nap_decision(&db, id, action, start_unix, end_unix) {
                 Ok(v) => json_resp(&mut sock, &v).await,
                 Err(e) => {
                     json_resp(&mut sock, &json!({ "ok": false, "error": e.to_string() })).await

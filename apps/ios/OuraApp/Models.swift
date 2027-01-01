@@ -121,6 +121,42 @@ struct SleepScore: Codable {
     var grade: String? = nil
     var components: [SleepScoreComponent] = []
     var basis: String?
+    var nap_min: Double? = nil
+    var nap_bonus_pts: Double? = nil
+}
+
+/// One auto-detected daytime nap from `build_summary()` (`summary.naps[]`).
+struct NapRow: Codable, Identifiable, Equatable {
+    var id: String
+    var wake_ymd: String
+    var date: String? = nil
+    var start_unix: Int64
+    var end_unix: Int64
+    var start: String? = nil
+    var end: String? = nil
+    var duration_min: Double
+    var asleep_min: Double
+    var source: String
+    var status: String
+    var confidence_pct: Double? = nil
+    var confidence_tier: String? = nil
+    var hr_avg: Double? = nil
+    var hr_min: Double? = nil
+    var hr_drop_bpm: Double? = nil
+    var hrv_ms: Double? = nil
+    var staged: Bool? = nil
+    var deep_pct: Double? = nil
+    var light_pct: Double? = nil
+    var rem_pct: Double? = nil
+    var wake_pct: Double? = nil
+    var stages_5min: [Int]? = nil
+    var signals: [String]? = nil
+    var estimated_sleep_score_delta: Double? = nil
+
+    var isPending: Bool { status == "pending" }
+    var isConfirmed: Bool { status == "confirmed" }
+    var isDismissed: Bool { status == "dismissed" }
+    var isStaged: Bool { (staged ?? false) && (stages_5min?.count ?? 0) > 1 }
 }
 
 /// Minimal JSON value, so a component's `detail` can be carried through and read
@@ -525,6 +561,7 @@ struct Summary: Codable {
     var digest: String?
     var device: Device?
     var nights: [NightRow] = []
+    var naps: [NapRow] = []
     var clock: ClockDiag?
     var vitals = Vitals()
     var activity_profile: [String: [Double]] = [:]   // date → 96 × 15-min mean MET-above-rest
@@ -539,7 +576,7 @@ struct Summary: Codable {
     var resilience: ResilienceSummary?
     var error: String?
     enum CodingKeys: String, CodingKey {
-        case tz, digest, device, nights, clock, vitals, activity_profile, activity_daily, profile, fitness, error
+        case tz, digest, device, nights, naps, clock, vitals, activity_profile, activity_daily, profile, fitness, error
         case symptoms, readiness, stress, resilience
         case sleepDebt = "sleep_debt"
     }
@@ -554,6 +591,7 @@ struct Summary: Codable {
         digest = try? c.decodeIfPresent(String.self, forKey: .digest)
         device = try? c.decodeIfPresent(Device.self, forKey: .device)
         nights = (try? c.decodeIfPresent([NightRow].self, forKey: .nights)) ?? []
+        naps = (try? c.decodeIfPresent([NapRow].self, forKey: .naps)) ?? []
         clock = try? c.decodeIfPresent(ClockDiag.self, forKey: .clock)
         vitals = (try? c.decodeIfPresent(Vitals.self, forKey: .vitals)) ?? Vitals()
         activity_profile = (try? c.decodeIfPresent([String: [Double]].self, forKey: .activity_profile)) ?? [:]
@@ -593,12 +631,13 @@ extension Summary {
         return String(format: "%04d-%02d-%02d", o.year ?? 0, o.month ?? 0, o.day ?? 0)
     }
 
-    // every date with a night (by wake date), activity, or daytime stress — newest first;
+    // every date with a night (by wake date), nap, activity, or daytime stress — newest first;
     // the unit both the home hero and AllDaysView iterate.
     var days: [String] {
         var set = Set(activity_profile.keys)
         if let stress { set.formUnion(stress.daily.keys) }
         for n in nights { if let w = wakeYmd(n) { set.insert(w) } }
+        for nap in naps where !nap.isDismissed { set.insert(nap.wake_ymd) }
         return set.sorted(by: >)
     }
 
@@ -608,6 +647,27 @@ extension Summary {
         let cands = nights.filter { wakeYmd($0) == day }
         if let best = cands.max(by: { ($0.in_bed_h ?? 0) < ($1.in_bed_h ?? 0) }) { return best }
         return nights.first { $0.ymd == nil && ($0.date ?? "").hasSuffix(String(day.suffix(5))) }
+    }
+
+    /// Non-dismissed naps waking on `day`, chronological within the day.
+    func naps(forDay day: String) -> [NapRow] {
+        naps
+            .filter { $0.wake_ymd == day && !$0.isDismissed }
+            .sorted { $0.start_unix < $1.start_unix }
+    }
+
+    /// Total confirmed nap asleep minutes waking on `day`.
+    func confirmedNapMinutes(forDay day: String) -> Double {
+        naps
+            .filter { $0.wake_ymd == day && $0.isConfirmed }
+            .reduce(0) { $0 + $1.asleep_min }
+    }
+
+    /// Pending nap suggestions across all days, newest first.
+    var pendingNaps: [NapRow] {
+        naps
+            .filter(\.isPending)
+            .sorted { $0.start_unix > $1.start_unix }
     }
 
     /// One value per wake-date (longest night wins), oldest first — feeds vital trend charts.
@@ -934,6 +994,78 @@ enum BedtimeOverrideStore {
                 map.removeValue(forKey: "\(rawStart):\(cu)")
             }
         }
+        try write(map, dbPath: dbPath)
+    }
+}
+
+/// Persists daytime nap confirm/dismiss decisions in `nap_decisions.json` beside `oura.db`
+/// using the exact JSON format read by `oura_summary::read_nap_decisions`.
+enum NapDecisionStore {
+    struct Entry: Codable, Equatable {
+        var status: String
+        var start_unix: Int64? = nil
+        var end_unix: Int64? = nil
+        var updated_unix: Int64? = nil
+    }
+
+    private struct FilePayload: Codable {
+        var naps: [String: Entry]
+    }
+
+    static func fileURL(for dbPath: String? = nil) -> URL {
+        let path = dbPath ?? DB.readPath()
+        let dir = URL(fileURLWithPath: path).deletingLastPathComponent()
+        return dir.appendingPathComponent("nap_decisions.json")
+    }
+
+    static func load(dbPath: String? = nil) -> [String: Entry] {
+        let url = fileURL(for: dbPath)
+        guard let data = try? Data(contentsOf: url) else { return [:] }
+        if let wrapped = try? JSONDecoder().decode(FilePayload.self, from: data) {
+            return wrapped.naps
+        }
+        return (try? JSONDecoder().decode([String: Entry].self, from: data)) ?? [:]
+    }
+
+    private static func write(_ map: [String: Entry], dbPath: String? = nil) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(FilePayload(naps: map))
+        let primary = fileURL(for: dbPath)
+        try data.write(to: primary, options: .atomic)
+        if dbPath == nil {
+            let writable = DB.url.deletingLastPathComponent().appendingPathComponent("nap_decisions.json")
+            if writable != primary {
+                try? data.write(to: writable, options: .atomic)
+            }
+        }
+    }
+
+    static func confirm(_ nap: NapRow, startUnix: Int64? = nil, endUnix: Int64? = nil, dbPath: String? = nil) throws {
+        var map = load(dbPath: dbPath)
+        map[nap.id] = Entry(
+            status: "confirmed",
+            start_unix: startUnix ?? nap.start_unix,
+            end_unix: endUnix ?? nap.end_unix,
+            updated_unix: Int64(Date().timeIntervalSince1970)
+        )
+        try write(map, dbPath: dbPath)
+    }
+
+    static func dismiss(_ nap: NapRow, dbPath: String? = nil) throws {
+        var map = load(dbPath: dbPath)
+        map[nap.id] = Entry(
+            status: "dismissed",
+            start_unix: nap.start_unix,
+            end_unix: nap.end_unix,
+            updated_unix: Int64(Date().timeIntervalSince1970)
+        )
+        try write(map, dbPath: dbPath)
+    }
+
+    static func reset(id: String, dbPath: String? = nil) throws {
+        var map = load(dbPath: dbPath)
+        map.removeValue(forKey: id)
         try write(map, dbPath: dbPath)
     }
 }

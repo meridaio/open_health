@@ -14,7 +14,7 @@ w.fetch = async url => {
   requests.push(url);
   return { ok: true, json: async () => ({ minutes: 15, bins: [], latest: null }) };
 };
-w.eval(fs.readFileSync('dashboard/web/app.js', 'utf8').replace(/load\(\);\s*$/, '') + '\nwindow.openDayPage = openDayPage; window.toggleLive = toggleLive; window.dayNowFraction = dayNowFraction; window.ridgeSvg = ridgeSvg; window.dayAxis = dayAxis; window.movementSvg = movementSvg; window.renderReadiness = renderReadiness; window.renderResilience = renderResilience;');
+w.eval(fs.readFileSync('dashboard/web/app.js', 'utf8').replace(/load\(\);\s*$/, '') + '\nwindow.openDayPage = openDayPage; window.dayCard = dayCard; window.toggleLive = toggleLive; window.dayNowFraction = dayNowFraction; window.ridgeSvg = ridgeSvg; window.dayAxis = dayAxis; window.movementSvg = movementSvg; window.renderReadiness = renderReadiness; window.renderResilience = renderResilience;');
 const start = Date.UTC(2026, 8, 25, 22) / 1000;
 const night = { ymd: '2026-09-25', wake_ymd: '2026-09-26', start_unix: start,
   end_unix: start + 8 * 3600, start: '22:00', end: '06:00', in_bed_h: 8,
@@ -125,6 +125,41 @@ const editorForm = w.document.querySelector('.bedtime-editor');
 assert(editBtn && editorForm && editorForm.hidden);
 editBtn.click();
 assert(!editorForm.hidden);
+// Daytime naps: pending prompt appears on dayCard and Sleep report; confirmed nap annotates Sleep Score.
+const pendingNap = {
+  id: 'auto:2026-09-26:1790431200', wake_ymd: '2026-09-26', start_unix: start + 16 * 3600,
+  end_unix: start + 16.75 * 3600, start: '14:00', end: '14:45', duration_min: 45, asleep_min: 42,
+  source: 'daytime_auto', status: 'pending', confidence_pct: 84, confidence_tier: 'high',
+  signals: ['Still for 45 min', 'HR dropped 12 bpm below daytime baseline'],
+  estimated_sleep_score_delta: 6,
+};
+const withPendingNap = { ...nssa, naps: [pendingNap] };
+const pendingCard = w.dayCard(withPendingNap, '2026-09-26');
+assert(pendingCard.querySelector('.nap-prompt'), 'pending nap prompt missing from dayCard');
+assert(pendingCard.textContent.includes('+6 pts to Sleep Score'));
+w.openDayPage(withPendingNap, '2026-09-26');
+assert(w.document.querySelector('#sec-sleep .nap-prompt'), 'pending nap prompt missing from sleepSection');
+
+const confirmedNap = { ...pendingNap, status: 'confirmed', hr_min: 51, hrv_ms: 60 };
+const withConfirmedNap = {
+  ...nssa,
+  nights: [{
+    ...nssa.nights[0],
+    sleep_score: {
+      ...nssa.nights[0].sleep_score,
+      score: 88, nap_min: 42, nap_bonus_pts: 6,
+      components: [{ key: 'duration', score: 96, grade: 'S', weight: 0.3, detail: { nap_min: 42, source: 'Hirshkowitz 2015' } }],
+    },
+  }],
+  naps: [confirmedNap],
+};
+const confirmedCard = w.dayCard(withConfirmedNap, '2026-09-26');
+assert(confirmedCard.textContent.includes('+42m nap'), 'confirmed nap pill missing from dayCard');
+w.openDayPage(withConfirmedNap, '2026-09-26');
+const confirmedSleepText = w.document.querySelector('#sec-sleep').textContent;
+assert(confirmedSleepText.includes('Duration (+42m nap)'), 'duration nap tag missing in sleepScoreCard');
+assert(confirmedSleepText.includes('Includes 42m confirmed nap (+6 pts)'), 'nap bonus note missing in sleepScoreCard');
+assert(w.document.querySelector('#sec-sleep .nap-card'), 'confirmed nap card missing in sleepSection');
 setImmediate(async () => {
   assert(w.document.querySelector('#sec-heart').textContent.includes('No heart-rate readings'));
   assert(requests.some(url => url.includes('/api/hourly-hr')));
