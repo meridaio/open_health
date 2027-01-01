@@ -9,6 +9,7 @@
 //! | beats | `ibi_and_amplitude_event` (0x60) | six intervals ending at the event time |
 //! | beats | `green_ibi_quality_event` (0x80) | only when 0x60 covers less of the night |
 //! | motion | `sleep_acm_period` (0x72) | one 30 s window ending at the event time |
+//! | wake corroboration | `sleep_temp_event` (0x75), `hrv_event` (0x5d), `motion_event` (0x47), `sleep_period_information_2` (0x6a) | distinguishes ring sleep-mode wake pauses from brief asleep PPG dropouts |
 
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -17,6 +18,20 @@ use std::path::{Path, PathBuf};
 /// `staging_source` of these hypnograms.
 pub const SOURCE: &str = "open_sleep";
 const EPOCH_DS: i64 = 300;
+/// Cache version tag: invalidates cached stagings whenever weights or post-staging rules change.
+const CACHE_REV: &str = "wake-gaps-1";
+/// Minimum cleaned beat duration (seconds) inside a 30 s epoch to treat pulse as present.
+const MIN_EPOCH_BEAT_S: f64 = 10.0;
+/// Minimum contiguous blind stretch (epochs = 5 min) before checking for a nocturnal wake pause.
+const MIN_PAUSE_EPOCHS: usize = 10;
+/// Maximum isolated pulse blip (epochs = 1 min) bridged inside a pause when nocturnal streams are absent.
+const MAX_BRIDGE_EPOCHS: usize = 2;
+/// Minimum covered epochs in a night for a nocturnal stream to be considered active on that night.
+const MIN_STREAM_EPOCHS: usize = 10;
+
+fn cache_model() -> String {
+    format!("{}:{CACHE_REV}", oura_sleep::MODEL)
+}
 
 /// The raw streams of one night, on the ring's own decisecond clock.
 #[derive(Default)]
@@ -24,6 +39,14 @@ pub struct Streams {
     ibi: Vec<(i64, Vec<f64>)>,
     green: Vec<(i64, Vec<f64>)>,
     motion: Vec<(i64, [f64; 6])>,
+    /// Expanded timestamps (ds) of valid nocturnal skin-temperature samples (`sleep_temp_event`).
+    sleep_temp_ds: Vec<i64>,
+    /// `(window_start_ds, window_end_ds)` of valid nocturnal HR/HRV averages (`hrv_event`).
+    hrv_windows: Vec<(i64, i64)>,
+    /// `(ds, motion_seconds)` from the 24/7 accelerometer (`motion_event`).
+    all_day_motion: Vec<(i64, f64)>,
+    /// `(ds, sleep_state)` from the ring's own per-window classifier (`sleep_period_information_2`).
+    sleep_state: Vec<(i64, i64)>,
 }
 
 impl Streams {
@@ -42,6 +65,39 @@ impl Streams {
                 // the ring packs angle first, the stager wants movement (MAD) first
                 if let [a0, a1, a2, m0, m1, m2] = numbers("acm_mad")[..] {
                     self.motion.push((ds, [m0, m1, m2, a0, a1, a2]));
+                }
+            }
+            "sleep_temp_event" => {
+                if let Some(a) = v["temps_c"].as_array() {
+                    for (ts, val) in crate::packed_series(ds, a, EPOCH_DS) {
+                        if val > 0.0 {
+                            self.sleep_temp_ds.push(ts);
+                        }
+                    }
+                }
+            }
+            "hrv_event" => {
+                let step_ds = crate::hrv_step_ds(v);
+                for key in ["rmssd_ms", "hr_bpm"] {
+                    if let Some(a) = v[key].as_array() {
+                        for (ts, val) in crate::packed_series(ds, a, step_ds) {
+                            if val > 0.0 {
+                                self.hrv_windows.push((ts - step_ds, ts));
+                            }
+                        }
+                    }
+                }
+            }
+            "motion_event" => {
+                if let Some(s) = v["motion_seconds"].as_f64() {
+                    if s.is_finite() && s >= 0.0 {
+                        self.all_day_motion.push((ds, s));
+                    }
+                }
+            }
+            "sleep_period_information_2" => {
+                if let Some(state) = v["sleep_state"].as_i64() {
+                    self.sleep_state.push((ds, state));
                 }
             }
             _ => {}
@@ -84,6 +140,155 @@ impl Streams {
         let beats = if total(&green) > total(&ibi) { green } else { ibi };
         oura_sleep::Night { epochs, beats, motion, age: Some(age) }
     }
+
+    /// Epochs that should be forced to Wake (4) because the ring exited nocturnal sleep
+    /// recording — either across a gap between merged `bedtime_period`s, or during a
+    /// sustained (>= 5 min) corroborated nocturnal-stream pause where `oura_sleep` sees
+    /// zeroed inputs and otherwise falls back to its mid-night Light sleep prior.
+    fn wake_overrides(&self, night: &oura_sleep::Night, start_ds: i64, bed_gaps: &[(i64, i64)]) -> Vec<bool> {
+        let epochs = night.epochs;
+        let mut wake = vec![false; epochs];
+        if epochs == 0 {
+            return wake;
+        }
+
+        // 1. Inter-bedtime gaps from merged split nights (matching Oura's NSSA grid).
+        for (e, slot) in wake.iter_mut().enumerate() {
+            let mid = start_ds + e as i64 * EPOCH_DS + EPOCH_DS / 2;
+            if bed_gaps.iter().any(|&(g0, g1)| g0 <= mid && mid < g1) {
+                *slot = true;
+            }
+        }
+
+        // 2. Sustained corroborated nocturnal-recording pauses inside a night window.
+        let mut beat_s = vec![0.0f64; epochs];
+        for (mid_s, ms) in oura_sleep::features::clean(&night.beats) {
+            if mid_s >= 0.0 {
+                let e = (mid_s / 30.0).floor() as usize;
+                if let Some(slot) = beat_s.get_mut(e) {
+                    *slot += ms / 1000.0;
+                }
+            }
+        }
+        let has_beats: Vec<bool> = beat_s.iter().map(|&s| s >= MIN_EPOCH_BEAT_S).collect();
+        let has_acm: Vec<bool> = night.motion.iter().map(Option::is_some).collect();
+        let night_has_acm = has_acm.iter().filter(|&&x| x).count() >= MIN_STREAM_EPOCHS;
+
+        let mut has_temp = vec![false; epochs];
+        for &ts in &self.sleep_temp_ds {
+            let at = (ts - EPOCH_DS / 2 - start_ds).div_euclid(EPOCH_DS);
+            if let Some(slot) = usize::try_from(at).ok().and_then(|i| has_temp.get_mut(i)) {
+                *slot = true;
+            }
+        }
+        let night_has_temp = has_temp.iter().filter(|&&x| x).count() >= MIN_STREAM_EPOCHS;
+
+        let mut has_hrv = vec![false; epochs];
+        for &(w0, w1) in &self.hrv_windows {
+            let first = ((w0 - start_ds - EPOCH_DS / 2).div_euclid(EPOCH_DS) + 1).max(0) as usize;
+            let last_incl = (w1 - start_ds - EPOCH_DS / 2).div_euclid(EPOCH_DS);
+            if last_incl >= 0 {
+                let end = (last_incl as usize + 1).min(epochs);
+                if first < end {
+                    has_hrv[first..end].fill(true);
+                }
+            }
+        }
+        let night_has_hrv = has_hrv.iter().filter(|&&x| x).count() >= MIN_STREAM_EPOCHS;
+
+        // Bridge isolated <= 1 min pulse blips (e.g. periodic daytime 0x80 HR checks)
+        // when surrounded by no-pulse epochs and all nocturnal streams are absent there.
+        let mut blind: Vec<bool> = has_beats.iter().map(|&b| !b).collect();
+        let mut i = 0;
+        while i < epochs {
+            if !blind[i] {
+                let start = i;
+                while i < epochs && !blind[i] {
+                    i += 1;
+                }
+                if start > 0
+                    && i < epochs
+                    && i - start <= MAX_BRIDGE_EPOCHS
+                    && (start..i).all(|e| !has_acm[e] && !has_temp[e] && !has_hrv[e])
+                {
+                    blind[start..i].fill(true);
+                }
+            } else {
+                i += 1;
+            }
+        }
+
+        let mut e = 0;
+        while e < epochs {
+            if !blind[e] {
+                e += 1;
+                continue;
+            }
+            let a = e;
+            while e < epochs && blind[e] {
+                e += 1;
+            }
+            let b = e;
+            let len = b - a;
+            if len < MIN_PAUSE_EPOCHS {
+                continue;
+            }
+
+            let acm_absent = night_has_acm && has_acm[a..b].iter().filter(|&&x| x).count() * 10 < len;
+            let temp_absent = night_has_temp && has_temp[a..b].iter().filter(|&&x| x).count() * 10 < len;
+            let hrv_absent = night_has_hrv && has_hrv[a..b].iter().filter(|&&x| x).count() * 10 < len;
+
+            let run_start_ds = start_ds + a as i64 * EPOCH_DS;
+            let run_end_ds = start_ds + b as i64 * EPOCH_DS;
+            let (mut awake_n, mut asleep_n) = (0usize, 0usize);
+            for &(ds, state) in &self.sleep_state {
+                let mid = ds - EPOCH_DS / 2;
+                if (run_start_ds..run_end_ds).contains(&mid) {
+                    if state == 0 {
+                        awake_n += 1;
+                    } else if state == 1 {
+                        asleep_n += 1;
+                    }
+                }
+            }
+            let ring_awake = awake_n > 0 && awake_n > asleep_n;
+            let ring_asleep = asleep_n > 0 && asleep_n >= awake_n;
+
+            let mut motion_count = 0usize;
+            let mut motion_active_epochs = 0usize;
+            let mut motion_sum = 0.0f64;
+            for &(ds, s) in &self.all_day_motion {
+                let mid = ds - EPOCH_DS / 2;
+                if (run_start_ds..run_end_ds).contains(&mid) {
+                    motion_count += 1;
+                    motion_sum += s;
+                    if s >= 5.0 {
+                        motion_active_epochs += 1;
+                    }
+                }
+            }
+            let motion_active = motion_count > 0 && (motion_active_epochs >= 2 || motion_sum / motion_count as f64 >= 2.0);
+
+            // Nocturnal-mode pause: at least two active nocturnal streams stopped along
+            // with beats (notably skin temp 0x75 + either 0x72 ACM or 0x5d HRV), or 24/7
+            // motion shows movement while sleep ACM is absent, or the ring's own
+            // sleep_state explicitly marked the stretch awake.
+            let nocturnal_streams_paused = (temp_absent && (acm_absent || hrv_absent)) || (acm_absent && hrv_absent);
+            let motion_corroborated = motion_active && (acm_absent || !night_has_acm);
+            if ring_awake || (!ring_asleep && (nocturnal_streams_paused || motion_corroborated)) {
+                wake[a..b].fill(true);
+            }
+        }
+        wake
+    }
+}
+
+fn cache_key(start_ds: i64, end_ds: i64, captured_unix: i64, night_fp: u64, wake: &[bool]) -> String {
+    let mut h = night_fp;
+    for &w in wake {
+        h = (h ^ u64::from(w)).wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{start_ds}:{end_ds}:{captured_unix}:{h:016x}")
 }
 
 /// Stagings already computed, kept next to the database so opening the app does not
@@ -100,8 +305,9 @@ impl Cache {
     pub fn open(db: &Path) -> Self {
         let path = db.with_file_name("open_sleep_cache.json");
         let stored: Option<Value> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let expected_model = cache_model();
         let entries = stored
-            .filter(|v| v["model"] == oura_sleep::MODEL)
+            .filter(|v| v["model"].as_str() == Some(expected_model.as_str()))
             .and_then(|v| v["nights"].as_object().cloned())
             .map(|m| m.into_iter().collect())
             .unwrap_or_default();
@@ -118,7 +324,7 @@ impl Cache {
         self.dirty |= self.entries.len() != stored;
         if self.dirty {
             static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let body = json!({ "model": oura_sleep::MODEL, "nights": self.entries }).to_string();
+            let body = json!({ "model": cache_model(), "nights": self.entries }).to_string();
             let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let tmp = self.path.with_extension(format!("json.{}.{seq}.tmp", std::process::id()));
             if std::fs::write(&tmp, body).is_ok() {
@@ -132,14 +338,30 @@ impl Cache {
     }
 
     /// Stage one night, or `None` when the ring recorded too little pulse to try.
-    pub fn stage(&mut self, streams: &Streams, start_ds: i64, end_ds: i64, captured_unix: i64, age: f64) -> Option<Value> {
+    pub fn stage(
+        &mut self,
+        streams: &Streams,
+        start_ds: i64,
+        end_ds: i64,
+        captured_unix: i64,
+        age: f64,
+        bed_gaps: &[(i64, i64)],
+    ) -> Option<Value> {
         let night = streams.night(start_ds, end_ds, age);
-        let key = format!("{start_ds}:{end_ds}:{captured_unix}:{:016x}", night.fingerprint());
+        let wake = streams.wake_overrides(&night, start_ds, bed_gaps);
+        let key = cache_key(start_ds, end_ds, captured_unix, night.fingerprint(), &wake);
         self.used.insert(key.clone());
         if let Some(hit) = self.entries.get(&key) {
             return (!hit.is_null()).then(|| hit.clone());
         }
-        let result = oura_sleep::stage(&night).map(|s| hypnogram(&s, start_ds, end_ds, captured_unix));
+        let result = oura_sleep::stage(&night).map(|mut s| {
+            for (stage, &is_wake) in s.stages.iter_mut().zip(&wake) {
+                if is_wake {
+                    *stage = 4;
+                }
+            }
+            hypnogram(&s, start_ds, end_ds, captured_unix)
+        });
         self.entries.insert(key, result.clone().unwrap_or(Value::Null));
         self.dirty = true;
         result
@@ -237,7 +459,7 @@ mod tests {
         let build = |nights: &[(i64, i64, i64)]| -> Vec<String> {
             let mut cache = Cache::open(&db);
             for &(start, epochs, captured) in nights {
-                assert!(cache.stage(&streams, start, start + epochs * EPOCH_DS, captured, 40.0).is_none());
+                assert!(cache.stage(&streams, start, start + epochs * EPOCH_DS, captured, 40.0, &[]).is_none());
             }
             cache.save();
             let mut keys: Vec<String> = Cache::open(&db).entries.into_keys().map(|k| k.rsplit_once(':').unwrap().0.to_string()).collect();
@@ -255,6 +477,155 @@ mod tests {
         // a night that is gone is dropped even when nothing new was staged
         assert_eq!(build(&[b]), ["1000:2500:1700500000"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cache_invalidates_older_model_tag() {
+        let dir = std::env::temp_dir().join(format!("oura-open-staging-rev-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("night.db");
+        let cache_path = dir.join("open_sleep_cache.json");
+        std::fs::write(
+            &cache_path,
+            json!({ "model": oura_sleep::MODEL, "nights": { "1000:2500:1:deadbeef": Value::Null } }).to_string(),
+        )
+        .unwrap();
+        assert!(Cache::open(&db).entries.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Populate a synthetic night of `epochs` 30 s epochs with optional skip predicates per stream.
+    fn synthetic_streams(
+        start_ds: i64,
+        epochs: usize,
+        skip_beats: impl Fn(usize) -> bool,
+        skip_acm: impl Fn(usize) -> bool,
+        skip_temp: impl Fn(usize) -> bool,
+        skip_hrv: impl Fn(usize) -> bool,
+    ) -> Streams {
+        let mut s = Streams::default();
+        for e in 0..epochs {
+            let ep_start = start_ds + e as i64 * EPOCH_DS;
+            let ep_end = ep_start + EPOCH_DS;
+            if !skip_beats(e) {
+                for p in 1..=5 {
+                    s.push("ibi_and_amplitude_event", ep_start + p * 60, &json!({ "ibi_ms": vec![1000.0; 6] }));
+                }
+            }
+            if !skip_acm(e) {
+                s.push("sleep_acm_period", ep_end, &json!({ "acm_mad": [0.4, 0.8, 0.3, 0.005, 0.01, 0.001] }));
+            }
+            if !skip_temp(e) {
+                s.push("sleep_temp_event", ep_end, &json!({ "temps_c": [36.2] }));
+            }
+        }
+        // Emit 5-min (10-epoch) HRV averages wherever none of the 10 epochs are skipped.
+        for block in (0..epochs).step_by(10) {
+            let block_end = (block + 10).min(epochs);
+            if (block..block_end).all(|e| !skip_hrv(e)) {
+                let ds = start_ds + block_end as i64 * EPOCH_DS;
+                s.push("hrv_event", ds, &json!({ "interval_min": 5, "rmssd_ms": [55.0], "hr_bpm": [58.0] }));
+            }
+        }
+        s
+    }
+
+    #[test]
+    fn inter_bedtime_gaps_are_forced_to_wake() {
+        let start_ds = 10_000;
+        let epochs = 200;
+        let gap = (start_ds + 60 * EPOCH_DS, start_ds + 120 * EPOCH_DS);
+        let in_gap = |e: usize| (60..120).contains(&e);
+        let s = synthetic_streams(start_ds, epochs, in_gap, in_gap, |_| true, |_| true);
+        let night = s.night(start_ds, start_ds + epochs as i64 * EPOCH_DS, 35.0);
+        let wake = s.wake_overrides(&night, start_ds, &[gap]);
+        assert!((60..120).all(|e| wake[e]));
+        assert!((0..60).all(|e| !wake[e]) && (120..epochs).all(|e| !wake[e]));
+    }
+
+    #[test]
+    fn nocturnal_recording_pause_is_marked_wake() {
+        let start_ds = 10_000;
+        let epochs = 240;
+        let in_pause = |e: usize| (80..140).contains(&e);
+        let s = synthetic_streams(start_ds, epochs, in_pause, in_pause, in_pause, in_pause);
+        let night = s.night(start_ds, start_ds + epochs as i64 * EPOCH_DS, 35.0);
+        let wake = s.wake_overrides(&night, start_ds, &[]);
+        assert!((80..140).all(|e| wake[e]));
+        assert!((0..80).all(|e| !wake[e]) && (140..epochs).all(|e| !wake[e]));
+    }
+
+    #[test]
+    fn periodic_daytime_pulse_ping_inside_pause_is_bridged() {
+        let start_ds = 10_000;
+        let epochs = 240;
+        let in_pause = |e: usize| (80..140).contains(&e);
+        // Simulate a 1-epoch daytime pulse ping at epoch 110 while all nocturnal streams stay paused.
+        let s = synthetic_streams(
+            start_ds,
+            epochs,
+            |e| in_pause(e) && e != 110,
+            in_pause,
+            in_pause,
+            in_pause,
+        );
+        let night = s.night(start_ds, start_ds + epochs as i64 * EPOCH_DS, 35.0);
+        let wake = s.wake_overrides(&night, start_ds, &[]);
+        assert!((80..140).all(|e| wake[e]), "isolated daytime ping should not split the wake pause");
+        assert!((0..80).all(|e| !wake[e]) && (140..epochs).all(|e| !wake[e]));
+    }
+
+    #[test]
+    fn ppg_only_dropout_while_asleep_is_not_forced_to_wake() {
+        let start_ds = 10_000;
+        let epochs = 240;
+        let in_ppg_drop = |e: usize| (80..110).contains(&e); // 15 min PPG+HRV dropout while asleep
+        // Skin temp (0x75) and quiet sleep ACM (0x72) keep running throughout.
+        let mut s = synthetic_streams(start_ds, epochs, in_ppg_drop, |_| false, |_| false, in_ppg_drop);
+        for e in 80..110 {
+            s.push("motion_event", start_ds + (e as i64 + 1) * EPOCH_DS, &json!({ "motion_seconds": 0.0 }));
+        }
+        let night = s.night(start_ds, start_ds + epochs as i64 * EPOCH_DS, 35.0);
+        let wake = s.wake_overrides(&night, start_ds, &[]);
+        assert!(wake.iter().all(|&w| !w), "asleep PPG dropout must not be forced to wake");
+    }
+
+    #[test]
+    fn active_all_day_motion_corroborates_wake_pause_when_sleep_acm_pauses() {
+        let start_ds = 10_000;
+        let epochs = 200;
+        let in_pause = |e: usize| (60..80).contains(&e); // 10 min pause
+        // Even without temp/HRV events, active 24/7 motion_event corroborates the pause.
+        let mut s = synthetic_streams(start_ds, epochs, in_pause, in_pause, |_| true, |_| true);
+        for e in 60..80 {
+            s.push("motion_event", start_ds + (e as i64 + 1) * EPOCH_DS, &json!({ "motion_seconds": 12.0 }));
+        }
+        let night = s.night(start_ds, start_ds + epochs as i64 * EPOCH_DS, 35.0);
+        let wake = s.wake_overrides(&night, start_ds, &[]);
+        assert!((60..80).all(|e| wake[e]));
+        assert!((0..60).all(|e| !wake[e]) && (80..epochs).all(|e| !wake[e]));
+    }
+
+    #[test]
+    fn ring_sleep_state_awake_and_asleep_guards() {
+        let start_ds = 10_000;
+        let epochs = 200;
+        let gap1 = |e: usize| (40..60).contains(&e);
+        let gap2 = |e: usize| (120..140).contains(&e);
+        let in_either = |e: usize| gap1(e) || gap2(e);
+        let mut s = synthetic_streams(start_ds, epochs, in_either, in_either, in_either, in_either);
+        // gap1: ring explicitly says awake (0) -> Wake
+        for e in 40..60 {
+            s.push("sleep_period_information_2", start_ds + (e as i64 + 1) * EPOCH_DS, &json!({ "sleep_state": 0 }));
+        }
+        // gap2: ring explicitly says asleep (1) -> guard prevents nocturnal_streams_paused override
+        for e in 120..140 {
+            s.push("sleep_period_information_2", start_ds + (e as i64 + 1) * EPOCH_DS, &json!({ "sleep_state": 1 }));
+        }
+        let night = s.night(start_ds, start_ds + epochs as i64 * EPOCH_DS, 35.0);
+        let wake = s.wake_overrides(&night, start_ds, &[]);
+        assert!((40..60).all(|e| wake[e]));
+        assert!((120..140).all(|e| !wake[e]));
     }
 
     #[test]

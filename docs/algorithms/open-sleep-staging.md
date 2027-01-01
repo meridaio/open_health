@@ -10,6 +10,13 @@ model files, and runs the same way for the web dashboard and the iOS app.
 - `crates/oura-summary/src/open_staging.rs` collects each night's beats (0x60 or 0x80,
   whichever covers more of the night) and motion (0x72) inside the night's window and calls
   `oura_sleep::stage`. The stager never changes the window.
+- When the ring pauses nocturnal sleep recording during an extended awakening (leaving gaps in
+  beats and `0x72` motion), the neural network sees zeroed inputs and otherwise falls back to
+  light sleep. `open_staging.rs` marks two cases as awake (4): gaps strictly between merged
+  `bedtime_period`s (`0x76`), and sustained (≥ 5 min) no-pulse stretches corroborated by
+  paused nocturnal streams (`0x75` skin temp, `0x5d` HRV, `0x72` ACM), active 24/7 motion
+  (`0x47`), or ring `sleep_period_information_2` (`0x6a`, `sleep_state = 0`). Brief PPG-only
+  dropouts while nocturnal temp and sleep motion keep ticking stay untouched.
 - When it succeeds, its stages are the night's stages (`staging_source: "open_sleep"`) and are
   shown as they are, with no smoothing afterwards. A stage from Oura's model or the ring is kept
   only as a comparison (`staging_reference.agreement_pct`).
