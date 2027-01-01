@@ -122,7 +122,7 @@ struct RunLiveActivityWidget: Widget {
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
         } else {
-            Text(state.timerStartDate(), style: .timer)
+            Text(state.timerAnchorDate, style: .timer)
                 .font(TracenPalette.mono(size, weight))
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
@@ -176,7 +176,7 @@ private struct RunLockScreenBanner: View {
                     if state.isPaused {
                         Text(state.formattedElapsed)
                     } else {
-                        Text(state.timerStartDate(), style: .timer)
+                        Text(state.timerAnchorDate, style: .timer)
                     }
                 }
                 .font(TracenPalette.mono(22, .semibold))

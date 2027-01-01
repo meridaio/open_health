@@ -11,6 +11,29 @@ struct RunActivityAttributes: ActivityAttributes, Sendable {
         var avgPaceSecPerKm: Double?
         var splitCount: Int
         var isPaused: Bool
+        /// Wall-clock anchor date (`measuredAt - elapsedSec`) captured when `elapsedSec`
+        /// was recorded so `Text(_:style: .timer)` never jumps backwards on Lock Screen redraws.
+        var timerAnchorDate: Date
+
+        init(
+            elapsedSec: Double,
+            distanceMeters: Double,
+            currentPaceSecPerKm: Double?,
+            avgPaceSecPerKm: Double?,
+            splitCount: Int,
+            isPaused: Bool,
+            timerAnchorDate: Date? = nil,
+            measuredAt: Date = Date()
+        ) {
+            self.elapsedSec = elapsedSec
+            self.distanceMeters = distanceMeters
+            self.currentPaceSecPerKm = currentPaceSecPerKm
+            self.avgPaceSecPerKm = avgPaceSecPerKm
+            self.splitCount = splitCount
+            self.isPaused = isPaused
+            let safeElapsed = elapsedSec.isFinite ? max(0, elapsedSec) : 0
+            self.timerAnchorDate = timerAnchorDate ?? measuredAt.addingTimeInterval(-safeElapsed)
+        }
 
         var formattedElapsed: String {
             guard elapsedSec.isFinite else { return "00:00" }
@@ -58,13 +81,6 @@ struct RunActivityAttributes: ActivityAttributes, Sendable {
 
         func formattedPaceWithUnit(_ secPerKm: Double?, isImperial: Bool) -> String {
             "\(formattedPace(secPerKm, isImperial: isImperial)) /\(distanceUnit(isImperial: isImperial))"
-        }
-
-        /// Synthetic anchor date for `Text(_:style: .timer)` so running timers tick
-        /// smoothly on the Lock Screen and Dynamic Island without per-second updates.
-        func timerStartDate(relativeTo now: Date = Date()) -> Date {
-            let safeElapsed = elapsedSec.isFinite ? max(0, elapsedSec) : 0
-            return now.addingTimeInterval(-safeElapsed)
         }
     }
 

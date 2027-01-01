@@ -282,7 +282,22 @@ final class GlanceabilityTests: XCTestCase {
             return false
         })
 
+        // Stale Symptom Radar from a previous day must not re-alert today.
+        summary.symptoms?.date = "2026-12-29"
+        let staleSigns = NotificationPlanner.plan(
+            summary: summary,
+            preferences: prefs,
+            state: NotificationScheduleState(),
+            now: now,
+            calendar: cal
+        )
+        XCTAssertFalse(staleSigns.contains { action in
+            if case .fireSymptomAlert = action { return true }
+            return false
+        })
+
         // NO_SIGNS never triggers Symptom Radar alert.
+        summary.symptoms?.date = "2026-12-30"
         summary.symptoms?.trafficLight = "NO_SIGNS"
         summary.symptoms?.status = "NO_SIGNS"
         let noSigns = NotificationPlanner.plan(
@@ -301,14 +316,17 @@ final class GlanceabilityTests: XCTestCase {
     // MARK: - RunActivityAttributes & Live Activity Throttling
 
     func testRunActivityContentStateFormattingAndRoundTrip() throws {
+        let measuredAt = makeUTCDate(2026, 12, 30, 7, 25)
         let state = RunActivityAttributes.ContentState(
             elapsedSec: 1500,
             distanceMeters: 5000,
             currentPaceSecPerKm: 300,
             avgPaceSecPerKm: 300,
             splitCount: 5,
-            isPaused: false
+            isPaused: false,
+            measuredAt: measuredAt
         )
+        XCTAssertEqual(state.timerAnchorDate, makeUTCDate(2026, 12, 30, 7, 0))
         XCTAssertEqual(state.formattedElapsed, "25:00")
         XCTAssertEqual(state.formattedDistanceWithUnit(isImperial: false), "5.00 km")
         XCTAssertEqual(state.formattedDistanceWithUnit(isImperial: true), "3.11 mi")

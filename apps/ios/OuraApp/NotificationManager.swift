@@ -158,13 +158,15 @@ enum NotificationPlanner {
             actions.append(.cancelWindDown)
         }
 
-        // 3. Symptom Radar morning alert
+        // 3. Symptom Radar morning alert (only for today's reading so stale nights never re-alert)
         if preferences.symptomAlertEnabled,
            let radar = summary?.symptoms,
            radar.available,
-           radar.trafficLight != "NO_SIGNS",
-           state.lastSymptomNotifiedDay != today {
-            actions.append(.fireSymptomAlert(trafficLight: radar.trafficLight, day: today))
+           radar.trafficLight != "NO_SIGNS" {
+            let alertDay = radar.date.isEmpty ? today : radar.date
+            if alertDay == today, state.lastSymptomNotifiedDay != alertDay {
+                actions.append(.fireSymptomAlert(trafficLight: radar.trafficLight, day: alertDay))
+            }
         }
 
         return actions
