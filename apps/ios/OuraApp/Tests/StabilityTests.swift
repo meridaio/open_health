@@ -217,4 +217,20 @@ final class StabilityTests: XCTestCase {
         XCTAssertEqual(decodedLegacy.clock?.undated_reasons?["ambiguous_reboot_stall"], 4)
         XCTAssertEqual(decodedLegacy.clock?.undated_reason_entries.first?.reason, "ambiguous_reboot_stall")
     }
+
+    func testSyncIndicatorSpinStateAndRotation() {
+        XCTAssertTrue(SyncIndicatorButton.shouldSpin(busy: true, reduceMotion: false))
+        XCTAssertFalse(SyncIndicatorButton.shouldSpin(busy: false, reduceMotion: false))
+        XCTAssertFalse(SyncIndicatorButton.shouldSpin(busy: true, reduceMotion: true))
+        XCTAssertFalse(SyncIndicatorButton.shouldSpin(busy: false, reduceMotion: true))
+
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        XCTAssertEqual(SyncIndicatorButton.rotationDegrees(since: start, at: start), 0, accuracy: 1e-6)
+        XCTAssertEqual(SyncIndicatorButton.rotationDegrees(since: start, at: start.addingTimeInterval(0.4)), 90, accuracy: 1e-6)
+        XCTAssertEqual(SyncIndicatorButton.rotationDegrees(since: start, at: start.addingTimeInterval(0.8)), 180, accuracy: 1e-6)
+        XCTAssertEqual(SyncIndicatorButton.rotationDegrees(since: start, at: start.addingTimeInterval(1.6)), 0, accuracy: 1e-6)
+        XCTAssertEqual(SyncIndicatorButton.rotationDegrees(since: start, at: start.addingTimeInterval(2.0)), 90, accuracy: 1e-6)
+        XCTAssertEqual(SyncIndicatorButton.rotationDegrees(since: start, at: start.addingTimeInterval(-0.4)), 270, accuracy: 1e-6)
+        XCTAssertEqual(SyncIndicatorButton.rotationDegrees(since: start, at: start.addingTimeInterval(0.4), period: 0), 0, accuracy: 1e-6)
+    }
 }
