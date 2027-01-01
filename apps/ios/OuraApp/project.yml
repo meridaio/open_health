@@ -49,7 +49,6 @@ targets:
         includes: ["**/*.swift", "**/*.c", "**/*.h"]
         excludes: ["Tests/**", "build/**", "Widgets/**", "Shared/**"]
       - path: Shared
-        group: Shared
         includes: ["**/*.swift"]
       - path: Assets.xcassets
       - path: ../generated/oura_core.swift
@@ -83,10 +82,8 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
     sources:
       - path: Widgets
-        group: Widgets
         includes: ["**/*.swift"]
       - path: Shared
-        group: Shared
         includes: ["**/*.swift"]
     dependencies:
       - sdk: SwiftUI.framework
