@@ -303,19 +303,22 @@ type CacheToken = (
     Option<SystemTime>,
     Option<SystemTime>,
     Option<SystemTime>,
+    Option<SystemTime>,
     i64,
 );
 
 /// mtimes of every input the summary depends on plus the store decoder version — any
 /// change rebuilds it. Covers a sync (oura.db), a profile edit (profile.json), a
 /// feature toggle (feature_modes.json), a manual bedtime adjustment
-/// (bedtime_overrides.json), and historical decode migrations.
+/// (bedtime_overrides.json), imported Oura Cloud history (oura_cloud_history.db),
+/// and historical decode migrations.
 fn summary_token(db: &Path) -> CacheToken {
     (
         mtime(db),
         mtime(&profile_path(db)),
         mtime(&feature_modes_path(db)),
         mtime(&bedtime_overrides_path(db)),
+        mtime(&oura_summary::cloud_import::cloud_history_path(db)),
         oura_store::storage::DECODER_VERSION,
     )
 }
@@ -470,9 +473,11 @@ async fn json_resp(sock: &mut TcpStream, v: &Value) -> Result<()> {
     .await
 }
 
-/// Largest request (headers + body) the dashboard accepts.
+/// Largest request (headers + body) the dashboard accepts on standard routes.
 const MAX_REQUEST: usize = 1 << 20;
-const READ_TIMEOUT: Duration = Duration::from_secs(15);
+/// Largest request for Oura Cloud archive uploads (Membership Hub ZIPs can be tens of MiB).
+const MAX_UPLOAD_REQUEST: usize = 128 << 20;
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Read one HTTP request: keep reading until the header block ends, then until
 /// `Content-Length` body bytes have arrived. A browser `fetch` POST often sends the
@@ -480,8 +485,9 @@ const READ_TIMEOUT: Duration = Duration::from_secs(15);
 /// the body entirely (→ "EOF while parsing a value").
 async fn read_request(sock: &mut TcpStream) -> Result<Vec<u8>> {
     let mut buf = Vec::with_capacity(8192);
-    let mut chunk = [0u8; 8192];
+    let mut chunk = [0u8; 32768];
     let mut want: Option<usize> = None; // total bytes = header end + Content-Length
+    let mut limit: usize = MAX_REQUEST;
     loop {
         if let Some(total) = want {
             if buf.len() >= total {
@@ -502,13 +508,24 @@ async fn read_request(sock: &mut TcpStream) -> Result<Vec<u8>> {
         }
         let scan_from = buf.len().saturating_sub(3);
         buf.extend_from_slice(&chunk[..n]);
-        if buf.len() > MAX_REQUEST {
+        if buf.len() > limit {
             return Err(anyhow!("request too large"));
         }
         if want.is_none() {
             if let Some(rel) = buf[scan_from..].windows(4).position(|w| w == b"\r\n\r\n") {
                 let pos = scan_from + rel;
                 let head = String::from_utf8_lossy(&buf[..pos]);
+                let first_line = head.lines().next().unwrap_or("");
+                let req_path = first_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("")
+                    .split('?')
+                    .next()
+                    .unwrap_or("");
+                if first_line.starts_with("POST ") && req_path == "/api/cloud-import/upload" {
+                    limit = MAX_UPLOAD_REQUEST;
+                }
                 let len = header(&head, "content-length")
                     .and_then(|v| v.parse::<usize>().ok())
                     .unwrap_or(0);
@@ -516,7 +533,7 @@ async fn read_request(sock: &mut TcpStream) -> Result<Vec<u8>> {
                     .checked_add(4)
                     .and_then(|h| h.checked_add(len))
                     .ok_or_else(|| anyhow!("request too large"))?;
-                if total > MAX_REQUEST {
+                if total > limit {
                     return Err(anyhow!("request too large"));
                 }
                 want = Some(total);
@@ -534,16 +551,26 @@ async fn handle(
     key_file: Option<PathBuf>,
 ) -> Result<()> {
     let raw = read_request(&mut sock).await?;
-    let req = String::from_utf8_lossy(&raw);
-    let method = req.split_whitespace().next().unwrap_or("GET");
-    let target = req.split_whitespace().nth(1).unwrap_or("/");
+    let header_end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(raw.len());
+    let head = String::from_utf8_lossy(&raw[..header_end]);
+    let raw_body: &[u8] = if header_end + 4 <= raw.len() {
+        &raw[header_end + 4..]
+    } else {
+        &[]
+    };
+    let body_cow = String::from_utf8_lossy(raw_body);
+    let body = body_cow.as_ref();
+    let method = head.split_whitespace().next().unwrap_or("GET");
+    let target = head.split_whitespace().nth(1).unwrap_or("/");
     // route on the path only — a query string (e.g. cache-buster) must not 404 the API
     let path = target.split('?').next().unwrap_or(target);
     let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
-    let body = req.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
 
     // Loopback-only (DNS-rebind guard).
-    let host_ok = header(&req, "host")
+    let host_ok = header(&head, "host")
         .is_some_and(|h| h == format!("127.0.0.1:{port}") || h == format!("localhost:{port}"));
     if !host_ok {
         return write_resp(&mut sock, "403 Forbidden", "text/plain", b"forbidden").await;
@@ -565,7 +592,7 @@ async fn handle(
     // header; an <img>/<form> or cross-origin fetch cannot (CORS preflight we never approve).
     // GET /api/ring-key is guarded too — it discloses the ring auth key, so only the
     // dashboard's own same-origin page (which sets the header) may read it.
-    let csrf_ok = header(&req, "x-oura-dash").is_some();
+    let csrf_ok = header(&head, "x-oura-dash").is_some();
     let forbid = matches!(
         (method, path),
         ("POST", "/api/profile")
@@ -579,6 +606,9 @@ async fn handle(
             | ("POST", "/api/dna/fetch")
             | ("POST", "/api/blood/import-dir")
             | ("POST", "/api/blood/import")
+            | ("POST", "/api/cloud-import/upload")
+            | ("POST", "/api/cloud-import/path")
+            | ("POST", "/api/cloud-import/clear")
     ) && !csrf_ok;
     if forbid {
         return write_resp(&mut sock, "403 Forbidden", "text/plain", b"forbidden").await;
@@ -912,6 +942,88 @@ async fn handle(
                 Err(e) => json!({ "ok": false, "message": e.to_string() }),
             };
             json_resp(&mut sock, &v).await
+        }
+        ("GET", "/api/cloud-import") => {
+            let status = tokio::task::spawn_blocking(move || {
+                oura_summary::cloud_import::cloud_import_status(&db)
+            })
+            .await
+            .map_err(|e| anyhow!(e))?;
+            json_resp(&mut sock, &status).await
+        }
+        ("POST", "/api/cloud-import/upload") => {
+            let filename = header(&head, "x-filename")
+                .map(percent_decode)
+                .or_else(|| query_param(query, "filename"))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "oura-export.zip".to_string());
+            let bytes = raw_body.to_vec();
+            let res = tokio::task::spawn_blocking(move || {
+                let report =
+                    oura_summary::cloud_import::import_oura_cloud_bytes(&db, &filename, &bytes)?;
+                let status = oura_summary::cloud_import::cloud_import_status(&db);
+                Ok::<_, anyhow::Error>(report.to_json(status))
+            })
+            .await
+            .map_err(|e| anyhow!(e))?;
+            match res {
+                Ok(v) => json_resp(&mut sock, &v).await,
+                Err(e) => {
+                    json_resp(&mut sock, &json!({ "ok": false, "error": e.to_string() })).await
+                }
+            }
+        }
+        ("POST", "/api/cloud-import/path") => {
+            let req =
+                serde_json::from_str::<Value>(body.trim_end_matches('\0')).unwrap_or(Value::Null);
+            let raw_path = req["path"].as_str().unwrap_or("").trim().to_string();
+            if raw_path.is_empty() {
+                return json_resp(
+                    &mut sock,
+                    &json!({ "ok": false, "error": "Please enter a file or folder path." }),
+                )
+                .await;
+            }
+            let expanded = if let Some(rest) = raw_path.strip_prefix("~/") {
+                std::env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join(rest))
+                    .unwrap_or_else(|| PathBuf::from(&raw_path))
+            } else {
+                PathBuf::from(&raw_path)
+            };
+            let res = tokio::task::spawn_blocking(move || {
+                let report =
+                    oura_summary::cloud_import::import_oura_cloud_path(&db, &expanded)?;
+                let status = oura_summary::cloud_import::cloud_import_status(&db);
+                Ok::<_, anyhow::Error>(report.to_json(status))
+            })
+            .await
+            .map_err(|e| anyhow!(e))?;
+            match res {
+                Ok(v) => json_resp(&mut sock, &v).await,
+                Err(e) => {
+                    json_resp(&mut sock, &json!({ "ok": false, "error": e.to_string() })).await
+                }
+            }
+        }
+        ("POST", "/api/cloud-import/clear") => {
+            let res = tokio::task::spawn_blocking(move || {
+                let removed = oura_summary::cloud_import::clear_cloud_history(&db)?;
+                let status = oura_summary::cloud_import::cloud_import_status(&db);
+                Ok::<_, anyhow::Error>(json!({
+                    "ok": true,
+                    "removed": removed,
+                    "status": status,
+                }))
+            })
+            .await
+            .map_err(|e| anyhow!(e))?;
+            match res {
+                Ok(v) => json_resp(&mut sock, &v).await,
+                Err(e) => {
+                    json_resp(&mut sock, &json!({ "ok": false, "error": e.to_string() })).await
+                }
+            }
         }
         _ => write_resp(&mut sock, "404 Not Found", "text/plain", b"not found").await,
     }

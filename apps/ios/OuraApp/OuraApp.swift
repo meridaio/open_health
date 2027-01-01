@@ -332,6 +332,20 @@ struct SyncView: View {
             }
             VStack(spacing: 0) {
                 NavigationLink {
+                    CloudImportView(onChanged: onReset)
+                } label: {
+                    let ci = summary?.cloudImport
+                    let detail = (ci?.has_data == true)
+                        ? "\(ci?.sleep_sessions ?? 0) nights · \(ci?.activity_days ?? 0) activity days imported"
+                        : "Import Membership Hub ZIP, Trends CSV, or API v2 JSON"
+                    SupportRowLabel(icon: "icloud.and.arrow.down",
+                                    title: "Oura Cloud history",
+                                    detail: detail,
+                                    trailing: "chevron.right")
+                }
+                .buttonStyle(.plain)
+                SupportDivider()
+                NavigationLink {
                     BackupSettingsView(ring: ring, onRestored: onReset, onKeyRestored: { restored in
                         key = restored
                         ring.refreshPairing()

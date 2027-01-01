@@ -141,9 +141,12 @@ pub fn hr_bins(
     }
     anyhow::ensure!(tz.is_finite() && (-24.0..=24.0).contains(&tz), "invalid UTC offset");
     let span = minutes as i64 * 60;
-    let store = Store::open_read_only(db).context("opening DB")?;
-    let events = store.decoded_events().context("reading events")?;
-    if events.is_empty() {
+    let events = match Store::open_read_only(db) {
+        Ok(store) => store.decoded_events().context("reading events")?,
+        Err(_) => Vec::new(),
+    };
+    let cloud_hr = crate::cloud_import::load_cloud_hr_samples(db, None);
+    if events.is_empty() && cloud_hr.is_empty() {
         return Ok(
             json!({ "tz_offset": tz, "minutes": minutes, "bins": [], "latest": Value::Null }),
         );
@@ -151,6 +154,7 @@ pub fn hr_bins(
     let clock = RingClock::from_events(&events);
 
     let mut bins: BTreeMap<i64, Bar> = BTreeMap::new();
+    let mut ring_buckets: std::collections::HashSet<i64> = std::collections::HashSet::new();
     let mut latest: Option<(f64, f64)> = None; // (unix, bpm)
 
     for (ds, tag, jstr, cu) in &events {
@@ -174,7 +178,9 @@ pub fn hr_bins(
                 continue;
             }
             let at = clock.unix_s(sample_ds, *cu);
-            let bar = bins.entry(bucket_start(at, tz, span)).or_default();
+            let b_start = bucket_start(at, tz, span);
+            ring_buckets.insert(b_start);
+            let bar = bins.entry(b_start).or_default();
             bar.add(bpm);
             if is_avg {
                 bar.averages += 1;
@@ -183,6 +189,25 @@ pub fn hr_bins(
                 latest = Some((at, bpm));
             }
         }
+    }
+
+    // Backfill slots that have no BLE ring beats with imported Oura Cloud HR samples.
+    let mut latest_cloud: Option<(f64, f64)> = None;
+    for (unix_s, bpm) in cloud_hr {
+        let at = unix_s as f64;
+        if latest_cloud.map_or(true, |(cur, _)| at > cur) {
+            latest_cloud = Some((at, bpm));
+        }
+        let b_start = bucket_start(at, tz, span);
+        if ring_buckets.contains(&b_start) {
+            continue;
+        }
+        let bar = bins.entry(b_start).or_default();
+        bar.add(bpm);
+        bar.averages += 1;
+    }
+    if latest.is_none() {
+        latest = latest_cloud;
     }
 
     if days > 0 {

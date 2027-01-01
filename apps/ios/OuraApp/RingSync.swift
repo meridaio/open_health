@@ -218,10 +218,16 @@ enum DB {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("oura.db")
     }
-    /// Absolute path of the DB to READ from (synced if present, else bundled seed).
+    static var cloudHistoryURL: URL {
+        url.deletingLastPathComponent().appendingPathComponent("oura_cloud_history.db")
+    }
+    /// Absolute path of the DB to READ from (synced or cloud-imported store if present, else bundled seed).
     static func readPath() -> String {
         let p = url.path
-        if FileManager.default.fileExists(atPath: p) { return p }
+        if FileManager.default.fileExists(atPath: p)
+            || FileManager.default.fileExists(atPath: cloudHistoryURL.path) {
+            return p
+        }
         return Bundle.main.path(forResource: "oura", ofType: "db") ?? p
     }
 

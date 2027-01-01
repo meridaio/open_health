@@ -57,6 +57,7 @@ metric there once and both clients receive it in the JSON.
 | Steps / active calories / **distance** | activity report stats | activity day stats | `activity_daily` (incl. `distance_m`) | — |
 | Previous days browser | `openDaysBrowser` → `openDayPage` | `AllDaysView` → `DayDetailView` | day keys | — |
 | Device & data health | `renderDevice` | `SyncView` device section and history line (the Ring tab, not the home) | `device`, `streams` | — |
+| **Historical Oura Cloud importer** (Membership Hub ZIP/CSV, daily Trends CSV, API v2 JSON) | `openCloudImportDialog` in Device panel + empty-state CTA (`index.html`, `app.js`, `/api/cloud-import/*`) | `CloudImportView` (from `SyncView` and `ProfileSettingsView`) via UniFFI | `cloud_import`, `nights[].source`, `activity_daily[].source` (`oura_cloud_history.db`) | — (pure Rust, `cloud_import.rs`) |
 
 ## Readiness: five graded stats
 

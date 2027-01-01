@@ -102,6 +102,35 @@ pub fn backup_database(db_path: String, dest_path: String) -> Result<u64, SyncEr
         .map_err(|e| SyncError::Failed(format!("backup written but unreadable: {e}")))
 }
 
+/// Import historical Oura Cloud exports (Membership Hub `.zip`/folder, daily Trends `.csv`,
+/// or Oura API v2 `.json`) into the sidecar `oura_cloud_history.db` beside `db_path`.
+///
+/// Real BLE ring recordings in `oura.db` always take precedence on overlapping dates.
+/// Returns a JSON report with imported counts, date range, warnings, and updated status.
+#[uniffi::export]
+pub fn import_oura_cloud(db_path: String, import_path: String) -> Result<String, SyncError> {
+    let db = std::path::Path::new(&db_path);
+    let src = std::path::Path::new(&import_path);
+    let report = oura_summary::cloud_import::import_oura_cloud_path(db, src)
+        .map_err(|e| SyncError::Failed(e.to_string()))?;
+    let status = oura_summary::cloud_import::cloud_import_status(db);
+    Ok(report.to_json(status).to_string())
+}
+
+/// Current status of imported Oura Cloud history beside `db_path`, as JSON.
+#[uniffi::export]
+pub fn cloud_import_status_json(db_path: String) -> String {
+    oura_summary::cloud_import::cloud_import_status(std::path::Path::new(&db_path)).to_string()
+}
+
+/// Remove all imported Oura Cloud history (`oura_cloud_history.db`) beside `db_path`.
+/// Leaves the synced BLE ring database (`oura.db`) untouched.
+#[uniffi::export]
+pub fn clear_oura_cloud(db_path: String) -> Result<bool, SyncError> {
+    oura_summary::cloud_import::clear_cloud_history(std::path::Path::new(&db_path))
+        .map_err(|e| SyncError::Failed(e.to_string()))
+}
+
 /// Every decoded event the ring has sent, newest first — the raw-data browser and
 /// the debug charts behind it.
 ///
@@ -1439,5 +1468,68 @@ mod raw_event_tests {
             .unwrap()
             .iter()
             .any(|s| s.contains("daytime_hr status skipped")));
+    }
+
+    #[test]
+    fn cloud_import_ffi_round_trip() {
+        let dir = std::env::temp_dir().join(format!(
+            "oura_core_cloud_ffi_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("oura.db");
+        let export_file = dir.join("oura_export.json");
+        std::fs::write(
+            &export_file,
+            json!({
+                "sleep": [{
+                    "id": "ffi-1",
+                    "day": "2026-04-01",
+                    "type": "long_sleep",
+                    "bedtime_start": "2026-03-31T23:00:00Z",
+                    "bedtime_end": "2026-04-01T07:00:00Z",
+                    "total_sleep_duration": 27000,
+                    "average_hrv": 62.0,
+                    "lowest_heart_rate": 49.0,
+                    "sleep_phase_5_min": "441111222233332222"
+                }],
+                "daily_activity": [{
+                    "day": "2026-04-01",
+                    "steps": 8500,
+                    "active_calories": 420.0
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let before: serde_json::Value =
+            serde_json::from_str(&cloud_import_status_json(db.display().to_string())).unwrap();
+        assert_eq!(before["has_data"], false);
+
+        let rep_str =
+            import_oura_cloud(db.display().to_string(), export_file.display().to_string()).unwrap();
+        let rep: serde_json::Value = serde_json::from_str(&rep_str).unwrap();
+        assert_eq!(rep["ok"], true);
+        assert_eq!(rep["sleep_sessions"], 1);
+        assert_eq!(rep["activity_days"], 1);
+
+        let sum_str = summary_json(db.display().to_string(), 0);
+        let sum: serde_json::Value = serde_json::from_str(&sum_str).unwrap();
+        assert!(sum.get("error").is_none(), "expected valid summary: {sum}");
+        assert_eq!(sum["nights"].as_array().unwrap().len(), 1);
+        assert_eq!(sum["cloud_import"]["has_data"], true);
+
+        let removed = clear_oura_cloud(db.display().to_string()).unwrap();
+        assert!(removed);
+        let after: serde_json::Value =
+            serde_json::from_str(&cloud_import_status_json(db.display().to_string())).unwrap();
+        assert_eq!(after["has_data"], false);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

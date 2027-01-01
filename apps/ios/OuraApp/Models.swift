@@ -84,11 +84,15 @@ struct NightRow: Codable, Identifiable {
     /// Nightly respiratory rate (breaths/min), the ring's own per-window estimate.
     var breath_rate: Double? = nil
     var sleep_score: SleepScore? = nil
+    var source: String? = nil
+    var temp_deviation_c: Double? = nil
     var id: String { (date ?? "") + (start ?? "") }
     /// Stages for the small charts on the home and All days.
     var chartStages: [Int] { stages_5min ?? hypnogram ?? [] }
     var hasHypnogram: Bool { (hypnogram?.count ?? 0) > 1 }
     var isBedtimeManual: Bool { bedtime_manual ?? false }
+    var isCloudImported: Bool { source == "oura_cloud" }
+    var canEditBedtime: Bool { start_ds != nil && end_ds != nil && !isCloudImported }
 }
 struct StagingReference: Codable { var source: String?; var agreement_pct: Double? }
 
@@ -157,7 +161,68 @@ enum JSONValue: Codable {
     }
 }
 
-struct DailyStat: Codable { var active_kcal: Double?; var total_kcal: Double?; var steps: Double?; var distance_m: Double? }
+struct DailyStat: Codable {
+    var active_kcal: Double?
+    var total_kcal: Double?
+    var steps: Double?
+    var distance_m: Double?
+    var source: String? = nil
+    var isCloudImported: Bool { source == "oura_cloud" }
+}
+struct CloudDateRange: Codable, Equatable {
+    var start: String
+    var end: String
+}
+struct CloudImportStatus: Codable, Equatable {
+    var has_data: Bool = false
+    var sleep_sessions: Int = 0
+    var activity_days: Int = 0
+    var readiness_days: Int = 0
+    var spo2_days: Int = 0
+    var stress_days: Int = 0
+    var hr_samples: Int = 0
+    var date_range: CloudDateRange? = nil
+    var last_imported_unix: Int64? = nil
+    var last_source_name: String? = nil
+    var formats: [String] = []
+
+    enum CodingKeys: String, CodingKey {
+        case has_data, sleep_sessions, activity_days, readiness_days, spo2_days, stress_days
+        case hr_samples, date_range, last_imported_unix, last_source_name, formats
+    }
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        has_data = (try? c.decodeIfPresent(Bool.self, forKey: .has_data)) ?? false
+        sleep_sessions = (try? c.decodeIfPresent(Int.self, forKey: .sleep_sessions)) ?? 0
+        activity_days = (try? c.decodeIfPresent(Int.self, forKey: .activity_days)) ?? 0
+        readiness_days = (try? c.decodeIfPresent(Int.self, forKey: .readiness_days)) ?? 0
+        spo2_days = (try? c.decodeIfPresent(Int.self, forKey: .spo2_days)) ?? 0
+        stress_days = (try? c.decodeIfPresent(Int.self, forKey: .stress_days)) ?? 0
+        hr_samples = (try? c.decodeIfPresent(Int.self, forKey: .hr_samples)) ?? 0
+        date_range = try? c.decodeIfPresent(CloudDateRange.self, forKey: .date_range)
+        last_imported_unix = try? c.decodeIfPresent(Int64.self, forKey: .last_imported_unix)
+        last_source_name = try? c.decodeIfPresent(String.self, forKey: .last_source_name)
+        formats = (try? c.decodeIfPresent([String].self, forKey: .formats)) ?? []
+    }
+}
+struct CloudImportReport: Codable, Equatable {
+    var ok: Bool = false
+    var source_name: String? = nil
+    var formats: [String] = []
+    var files_scanned: Int = 0
+    var files_imported: Int = 0
+    var sleep_sessions: Int = 0
+    var activity_days: Int = 0
+    var readiness_days: Int = 0
+    var spo2_days: Int = 0
+    var stress_days: Int = 0
+    var hr_samples: Int = 0
+    var profile_updated: Bool = false
+    var date_range: CloudDateRange? = nil
+    var warnings: [String] = []
+    var status: CloudImportStatus? = nil
+}
 struct Profile: Codable { var sex: String?; var age: Double?; var height_m: Double?; var weight_kg: Double?; var ring_size: Double? }
 struct Fitness: Codable { var vo2max: Double? }
 struct SleepDebtDay: Codable, Identifiable {
@@ -537,11 +602,13 @@ struct Summary: Codable {
     var readiness: [ReadinessDay] = []
     var stress: StressSummary?
     var resilience: ResilienceSummary?
+    var cloudImport: CloudImportStatus?
     var error: String?
     enum CodingKeys: String, CodingKey {
         case tz, digest, device, nights, clock, vitals, activity_profile, activity_daily, profile, fitness, error
         case symptoms, readiness, stress, resilience
         case sleepDebt = "sleep_debt"
+        case cloudImport = "cloud_import"
     }
     init() {}
     init(nights: [NightRow]) { self.nights = nights }
@@ -565,6 +632,7 @@ struct Summary: Codable {
         readiness = (try? c.decodeIfPresent([ReadinessDay].self, forKey: .readiness)) ?? []
         stress = try? c.decodeIfPresent(StressSummary.self, forKey: .stress)
         resilience = try? c.decodeIfPresent(ResilienceSummary.self, forKey: .resilience)
+        cloudImport = try? c.decodeIfPresent(CloudImportStatus.self, forKey: .cloudImport)
         error = try? c.decodeIfPresent(String.self, forKey: .error)
     }
     /// recent days (newest first) that have a movement profile.
@@ -597,6 +665,7 @@ extension Summary {
     // the unit both the home hero and AllDaysView iterate.
     var days: [String] {
         var set = Set(activity_profile.keys)
+        set.formUnion(activity_daily.keys)
         if let stress { set.formUnion(stress.daily.keys) }
         for n in nights { if let w = wakeYmd(n) { set.insert(w) } }
         return set.sorted(by: >)

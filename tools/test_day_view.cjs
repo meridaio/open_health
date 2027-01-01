@@ -14,7 +14,7 @@ w.fetch = async url => {
   requests.push(url);
   return { ok: true, json: async () => ({ minutes: 15, bins: [], latest: null }) };
 };
-w.eval(fs.readFileSync('dashboard/web/app.js', 'utf8').replace(/load\(\);\s*$/, '') + '\nwindow.openDayPage = openDayPage; window.toggleLive = toggleLive; window.dayNowFraction = dayNowFraction; window.ridgeSvg = ridgeSvg; window.dayAxis = dayAxis; window.movementSvg = movementSvg; window.renderReadiness = renderReadiness; window.renderResilience = renderResilience;');
+w.eval(fs.readFileSync('dashboard/web/app.js', 'utf8').replace(/load\(\);\s*$/, '') + '\nwindow.openDayPage = openDayPage; window.toggleLive = toggleLive; window.dayNowFraction = dayNowFraction; window.ridgeSvg = ridgeSvg; window.dayAxis = dayAxis; window.movementSvg = movementSvg; window.renderReadiness = renderReadiness; window.renderResilience = renderResilience; window.renderDevice = renderDevice;');
 const start = Date.UTC(2026, 8, 25, 22) / 1000;
 const night = { ymd: '2026-09-25', wake_ymd: '2026-09-26', start_unix: start,
   end_unix: start + 8 * 3600, start: '22:00', end: '06:00', in_bed_h: 8,
@@ -125,6 +125,20 @@ const editorForm = w.document.querySelector('.bedtime-editor');
 assert(editBtn && editorForm && editorForm.hidden);
 editBtn.click();
 assert(!editorForm.hidden);
+// Imported Oura Cloud night + activity show subtle source pills and hide BLE-only bedtime editing.
+const cloudData = {
+  ...data,
+  cloud_import: { has_data: true, sleep_sessions: 42, activity_days: 40, date_range: { start: '2025-01-01', end: '2025-02-12' } },
+  nights: [{ ...night, source: 'oura_cloud', staging_source: 'oura_cloud', start_ds: null, end_ds: null }],
+  activity_daily: { '2026-09-26': { steps: 9200, active_kcal: 420, total_kcal: 2200, distance_m: 7000, source: 'oura_cloud' } },
+};
+w.openDayPage(cloudData, '2026-09-26');
+assert(!w.document.querySelector('#sec-sleep .bedtime-edit-btn'), 'cloud night must not show BLE bedtime editor');
+assert(w.document.querySelector('#sec-sleep .source-pill').textContent === 'Oura Cloud');
+assert(w.document.querySelector('#sec-activity .source-pill').textContent === 'Oura Cloud');
+w.renderDevice(cloudData);
+assert(w.document.querySelector('#device').textContent.includes('Oura Cloud history imported'));
+assert(w.document.querySelector('#open-cloud-import-btn').textContent === 'Manage import');
 setImmediate(async () => {
   assert(w.document.querySelector('#sec-heart').textContent.includes('No heart-rate readings'));
   assert(requests.some(url => url.includes('/api/hourly-hr')));

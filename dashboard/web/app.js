@@ -1127,10 +1127,14 @@ function sleepSection(d, ymd, axis, cursor) {
   sec.id = "sec-sleep";
   const n = nightForDay(d, ymd);
   const canEditBedtime = !!(n && n.start_ds != null && n.end_ds != null);
-  const editToggle = canEditBedtime ? el("button", "bedtime-edit-btn", n.bedtime_manual ? "Bedtime · edited" : "Adjust bedtime") : null;
-  if (editToggle) {
+  const editToggle = canEditBedtime
+    ? el("button", "bedtime-edit-btn", n.bedtime_manual ? "Bedtime · edited" : "Adjust bedtime")
+    : (n && n.source === "oura_cloud" ? el("span", "source-pill", "Oura Cloud") : null);
+  if (canEditBedtime && editToggle) {
     editToggle.type = "button";
     editToggle.title = "Adjust bedtime and wake-up window for this night";
+  } else if (editToggle) {
+    editToggle.title = "Imported from your Oura Cloud export";
   }
   sec.append(secHead("Sleep", editToggle));
   if (!n) {
@@ -1387,8 +1391,10 @@ function movementSvg(prof, axis, w, h, nowSec = Date.now() / 1000) {
 function activitySection(d, ymd, axis, cursor) {
   const sec = el("section", "rpt-sec");
   sec.id = "sec-activity";
-  sec.append(secHead("Activity"));
   const ds = (d.activity_daily || {})[ymd];
+  const actBadge = ds && ds.source === "oura_cloud" ? el("span", "source-pill", "Oura Cloud") : null;
+  if (actBadge) actBadge.title = "Imported from your Oura Cloud export";
+  sec.append(secHead("Activity", actBadge));
   const prof = (d.activity_profile || {})[ymd] || [];
   const strip = el("div", "stat-strip");
   strip.innerHTML =
@@ -1914,6 +1920,29 @@ function renderDevice(d) {
   });
   right.append(ins);
   box.append(right);
+
+  // ── Oura Cloud historical import bar ─────────────────────────────────────
+  const ci = d.cloud_import || {};
+  const cloudBar = el("div", "dh-cloud-bar");
+  const cloudMeta = el("div", "dh-cloud-meta");
+  if (ci.has_data) {
+    const span = ci.date_range && ci.date_range.start && ci.date_range.end
+      ? `${ci.date_range.start} – ${ci.date_range.end}`
+      : "";
+    cloudMeta.innerHTML =
+      `<strong>Oura Cloud history imported</strong>` +
+      `<span class="mono">${(ci.sleep_sessions || 0).toLocaleString()} nights · ${(ci.activity_days || 0).toLocaleString()} activity days${span ? " · " + esc(span) : ""}</span>`;
+  } else {
+    cloudMeta.innerHTML =
+      `<strong>Oura Cloud history</strong>` +
+      `<span>Backfill past sleep, HRV, RHR, and activity from an Oura export.</span>`;
+  }
+  const cloudBtn = el("button", "btn-text", ci.has_data ? "Manage import" : "Import Oura Cloud");
+  cloudBtn.type = "button";
+  cloudBtn.id = "open-cloud-import-btn";
+  cloudBtn.addEventListener("click", () => openCloudImportDialog(ci));
+  cloudBar.append(cloudMeta, cloudBtn);
+  box.append(cloudBar);
 
   // ── advanced / debugging (collapsed by default) ──────────────────────────
   const adv = el("details", "dh-advanced");
@@ -2472,6 +2501,14 @@ function showLoadError(msg) {
   dg.classList.remove("skeleton", "skeleton-text");
   dg.classList.add("reveal");
   dg.textContent = msg;
+  if ($("cloud-import-dialog")) {
+    const cta = el("div", "empty-import-cta");
+    const btn = el("button", "btn-primary", "Import Oura Cloud export");
+    btn.type = "button";
+    btn.addEventListener("click", () => openCloudImportDialog(null));
+    cta.append(btn);
+    dg.append(el("br"), cta);
+  }
 }
 
 let LOAD_SEQ = 0;
@@ -2513,6 +2550,174 @@ async function load() {
     p.style.setProperty("--d", i * 60 + "ms");
   });
 }
+
+// ── Oura Cloud historical importer dialog ───────────────────
+function renderCloudStatusCard(st) {
+  const card = $("cloud-status-card");
+  const clearBtn = $("cloud-clear-btn");
+  if (!card || !clearBtn) return;
+  if (st && st.has_data) {
+    const range = st.date_range && st.date_range.start && st.date_range.end
+      ? `${st.date_range.start} to ${st.date_range.end}`
+      : "—";
+    const parts = [
+      `${(st.sleep_sessions || 0).toLocaleString()} sleep nights`,
+      `${(st.activity_days || 0).toLocaleString()} activity days`,
+    ];
+    if (st.hr_samples) parts.push(`${st.hr_samples.toLocaleString()} HR samples`);
+    card.innerHTML =
+      `<strong>Imported history active</strong>` +
+      `<span class="mono">${parts.join(" · ")}</span>` +
+      `<span class="mono">Date range: ${esc(range)}${st.last_source_name ? " · Source: " + esc(st.last_source_name) : ""}</span>`;
+    card.hidden = false;
+    clearBtn.hidden = false;
+  } else {
+    card.hidden = true;
+    clearBtn.hidden = true;
+  }
+}
+
+function setCloudMsg(text, kind) {
+  const m = $("cloud-import-msg");
+  if (!m) return;
+  m.textContent = text || "";
+  m.className = "cloud-msg" + (kind ? " " + kind : "");
+}
+
+async function openCloudImportDialog(initialStatus) {
+  const dlg = $("cloud-import-dialog");
+  if (!dlg) return;
+  setCloudMsg("", "");
+  renderCloudStatusCard(initialStatus);
+  if (typeof dlg.showModal === "function") dlg.showModal();
+  try {
+    const fresh = await (await fetch("/api/cloud-import")).json();
+    renderCloudStatusCard(fresh);
+  } catch (_) {}
+}
+
+async function uploadCloudExportFile(file) {
+  if (!file) return;
+  if (file.size > 128 * 1024 * 1024) {
+    setCloudMsg("File exceeds the 128 MB upload limit. Unzip it and use the local folder path box below.", "err");
+    return;
+  }
+  setCloudMsg(`Importing ${file.name}…`, "");
+  try {
+    const r = await fetch(`/api/cloud-import/upload?filename=${encodeURIComponent(file.name)}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "X-Oura-Dash": "1",
+        "X-Filename": encodeURIComponent(file.name),
+      },
+      body: file,
+    });
+    const j = await r.json();
+    if (!j.ok) {
+      setCloudMsg(j.error || "Import failed.", "err");
+      return;
+    }
+    renderCloudStatusCard(j.status);
+    const range = j.date_range ? ` (${j.date_range.start} – ${j.date_range.end})` : "";
+    const warn = j.warnings && j.warnings.length ? ` · Note: ${j.warnings[0]}` : "";
+    setCloudMsg(
+      `Imported ${(j.sleep_sessions || 0).toLocaleString()} sleep nights and ${(j.activity_days || 0).toLocaleString()} activity days${range}.${warn}`,
+      "ok"
+    );
+    await load();
+  } catch (err) {
+    setCloudMsg(`Upload failed: ${err.message}`, "err");
+  }
+}
+
+(function wireCloudImportDialog() {
+  const dlg = $("cloud-import-dialog");
+  if (!dlg) return;
+  const dz = $("cloud-dropzone");
+  const fileInput = $("cloud-file-input");
+  const pathForm = $("cloud-path-form");
+  const pathInput = $("cloud-path-input");
+  const clearBtn = $("cloud-clear-btn");
+  const closeBtn = $("cloud-close-btn");
+
+  closeBtn.addEventListener("click", () => dlg.close());
+  dz.addEventListener("click", () => fileInput.click());
+  dz.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      fileInput.click();
+    }
+  });
+  fileInput.addEventListener("change", () => {
+    const f = fileInput.files && fileInput.files[0];
+    fileInput.value = "";
+    if (f) uploadCloudExportFile(f);
+  });
+  ["dragenter", "dragover"].forEach((ev) => {
+    dz.addEventListener(ev, (e) => {
+      e.preventDefault();
+      dz.classList.add("drag-over");
+    });
+  });
+  ["dragleave", "drop"].forEach((ev) => {
+    dz.addEventListener(ev, (e) => {
+      e.preventDefault();
+      dz.classList.remove("drag-over");
+    });
+  });
+  dz.addEventListener("drop", (e) => {
+    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) uploadCloudExportFile(f);
+  });
+
+  pathForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const p = (pathInput.value || "").trim();
+    if (!p) {
+      setCloudMsg("Enter a path to an Oura export .zip, folder, .csv, or .json.", "err");
+      return;
+    }
+    setCloudMsg(`Importing ${p}…`, "");
+    try {
+      const r = await postDash("/api/cloud-import/path", { path: p });
+      const j = await r.json();
+      if (!j.ok) {
+        setCloudMsg(j.error || "Import failed.", "err");
+        return;
+      }
+      renderCloudStatusCard(j.status);
+      const range = j.date_range ? ` (${j.date_range.start} – ${j.date_range.end})` : "";
+      setCloudMsg(
+        `Imported ${(j.sleep_sessions || 0).toLocaleString()} sleep nights and ${(j.activity_days || 0).toLocaleString()} activity days${range}.`,
+        "ok"
+      );
+      await load();
+    } catch (err) {
+      setCloudMsg(`Import failed: ${err.message}`, "err");
+    }
+  });
+
+  clearBtn.addEventListener("click", async () => {
+    if (!window.confirm("Remove all imported Oura Cloud history? Your synced ring database (oura.db) will not be touched.")) {
+      return;
+    }
+    setCloudMsg("Clearing imported history…", "");
+    try {
+      const r = await postDash("/api/cloud-import/clear", {});
+      const j = await r.json();
+      if (!j.ok) {
+        setCloudMsg(j.error || "Could not clear imported history.", "err");
+        return;
+      }
+      renderCloudStatusCard(j.status);
+      setCloudMsg("Cleared imported Oura Cloud history.", "ok");
+      await load();
+    } catch (err) {
+      setCloudMsg(`Could not clear: ${err.message}`, "err");
+    }
+  });
+})();
 
 $("sync-btn").addEventListener("click", doSync);
 $("live-btn").addEventListener("click", toggleLive);
