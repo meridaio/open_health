@@ -14,7 +14,7 @@ w.fetch = async url => {
   requests.push(url);
   return { ok: true, json: async () => ({ minutes: 15, bins: [], latest: null }) };
 };
-w.eval(fs.readFileSync('dashboard/web/app.js', 'utf8').replace(/load\(\);\s*$/, '') + '\nwindow.openDayPage = openDayPage; window.toggleLive = toggleLive; window.dayNowFraction = dayNowFraction; window.ridgeSvg = ridgeSvg; window.dayAxis = dayAxis; window.movementSvg = movementSvg; window.renderReadiness = renderReadiness;');
+w.eval(fs.readFileSync('dashboard/web/app.js', 'utf8').replace(/load\(\);\s*$/, '') + '\nwindow.openDayPage = openDayPage; window.toggleLive = toggleLive; window.dayNowFraction = dayNowFraction; window.ridgeSvg = ridgeSvg; window.dayAxis = dayAxis; window.movementSvg = movementSvg; window.renderReadiness = renderReadiness; window.renderResilience = renderResilience;');
 const start = Date.UTC(2026, 8, 25, 22) / 1000;
 const night = { ymd: '2026-09-25', wake_ymd: '2026-09-26', start_unix: start,
   end_unix: start + 8 * 3600, start: '22:00', end: '06:00', in_bed_h: 8,
@@ -47,7 +47,9 @@ assert(pastMovement.includes('<path') && !pastMovement.includes('clipPath') && !
 w.openDayPage(data, '2026-09-26');
 assert(w.document.querySelector('#sec-sleep'));
 assert(w.document.querySelector('#sec-activity'));
+assert(w.document.querySelector('#sec-stress'));
 assert(w.document.querySelector('#sec-heart'));
+assert(w.document.querySelector('#sec-stress').textContent.includes('No sedentary awake HRV'));
 assert(w.document.querySelector('#sec-sleep').textContent.includes('Incomplete sleep analysis'));
 assert(!w.document.querySelector('#sec-sleep').textContent.includes('Efficiency of'));
 const motion = [...w.document.querySelectorAll('.tl-row')].find(row => row.textContent.includes('Motion'));
@@ -66,6 +68,40 @@ assert(sleepHtml.includes('71% average confidence for this night'), 'confidence 
 assert(!sleepHtml.includes('published norms') && !sleepHtml.includes('Hirshkowitz'), 'score sources should not show');
 assert(!sleepHtml.includes('own model'));
 assert(sleepHtml.includes('g-B') && sleepHtml.includes('g-A'), 'sleep score letters missing');
+// Daytime Stress renders timeline, zone totals, and baseline details when populated.
+const stressDay = {
+  date: '2026-09-26', stressed_min: 35, engaged_min: 75, relaxed_min: 90, restored_min: 60,
+  valid_samples: 52, rejected_active_samples: 6, mean_hrv_ms: 49, baseline_hrv_ms: 47,
+  baseline_source: 'daytime_median', source: 'hrv_event', status: 'balanced',
+  samples: [[axis.dayStart + 9 * 3600, 81, 3], [axis.dayStart + 9.25 * 3600, 58, 2], [axis.dayStart + 14 * 3600, 18, 0]],
+};
+w.openDayPage({ ...data, stress: { has_daytime_data: true, daily: { '2026-09-26': stressDay } } }, '2026-09-26');
+const stressSec = w.document.querySelector('#sec-stress');
+assert(stressSec.textContent.includes('35m') && stressSec.textContent.includes('1h'), 'stress durations missing');
+assert(stressSec.querySelector('.stress-bar'), 'stress zone bar missing');
+assert(stressSec.querySelectorAll('circle').length === 3, 'stress timeline dots missing');
+assert(stressSec.textContent.includes('47 ms daytime baseline') && stressSec.textContent.includes('6 active excluded'));
+// Resilience renders full, provisional, and building-baseline states cleanly.
+w.renderResilience({
+  ...data,
+  resilience: {
+    available: true, provisional: false, status: 'ready', date: '2026-09-26',
+    score: 86, grade: 'A', level: 'Strong', window_days: 14, min_days: 5, days_with_data: 12,
+    daytime: { score: 82, grade: 'B', valid_days: 8, note: 'Avg 35 min stressed and 60 min restored over 8 days' },
+    nighttime: { score: 89, grade: 'A', valid_nights: 12, note: 'HRV 58 ms over 12 nights' },
+    explanation: 'Strong capacity to absorb daily strain.',
+    trend: [{ date: '2026-09-25', score: 83 }, { date: '2026-09-26', score: 86 }],
+  },
+});
+const resPanel = w.document.querySelector('#resilience-panel');
+assert(!resPanel.hidden && resPanel.textContent.includes('Strong') && resPanel.textContent.includes('86 / 100'));
+assert(resPanel.querySelector('.res-trend svg'), 'resilience 14-day trend sparkline missing');
+w.renderResilience({
+  ...data,
+  resilience: { available: false, status: 'building', days_with_data: 2, min_days: 5, window_days: 14,
+    explanation: 'Building your baseline (2 of 5 nights recorded in the past 14 days).' },
+});
+assert(!resPanel.hidden && resPanel.textContent.includes('2 of 5 nights'));
 // Readiness shows the newest morning, and an earlier one when picked; unknown stats say what they need.
 const stat = (key, score, grade) => ({ key, score, grade, note: score == null ? null : `${key} note` });
 const readiness = [

@@ -19,6 +19,7 @@ pub mod readiness;
 pub mod research_export;
 pub mod ring_time;
 pub mod sleep_score;
+pub mod stress;
 pub mod symptoms;
 pub mod workout_metrics;
 
@@ -1989,6 +1990,8 @@ pub fn build_summary(
     // (ds, sleep_state) straight from the ring: its own asleep/awake call per window.
     let mut ring_sleep_state: Vec<(i64, i64)> = Vec::new();
     let mut latest_hr: Option<(f64, f64)> = None; // (wall-clock unix, bpm)
+    let mut all_hrv_samples: Vec<(f64, f64)> = Vec::new();
+    let mut all_green_beats: Vec<(f64, f64)> = Vec::new();
     let mut present_recent = std::collections::HashSet::new();
     // "recent" = within 10 days of the newest data, measured in wall-clock so it never
     // sweeps in an older epoch that happens to share a high raw ds.
@@ -2072,14 +2075,25 @@ pub fn build_summary(
         // raw IBI-derived values are too noisy for a user-facing "current" measurement.
         if n == "green_ibi_quality_event" {
             if let Ok(v) = serde_json::from_str::<Value>(jstr) {
+                let at = unix_s_at(*ds, *cu);
                 if let Some(bpm) = v["hr_bpm"]
                     .as_array()
                     .and_then(|values| values.iter().rev().find_map(Value::as_f64))
                     .filter(|bpm| (30.0..=240.0).contains(bpm))
                 {
-                    let at = unix_s_at(*ds, *cu);
                     if latest_hr.map_or(true, |(current, _)| at > current) {
                         latest_hr = Some((at, bpm));
+                    }
+                }
+                stress::extract_green_beats(at, &v, &mut all_green_beats);
+            }
+        }
+        if n == "hrv_event" {
+            if let Ok(v) = serde_json::from_str::<Value>(jstr) {
+                let step_ds = hrv_step_ds(&v);
+                if let Some(a) = v["rmssd_ms"].as_array() {
+                    for (sample_ds, val) in packed_series(*ds, a, step_ds).filter(|&(_, val)| val > 0.0) {
+                        all_hrv_samples.push((unix_s_at(sample_ds, *cu), val));
                     }
                 }
             }
@@ -2641,6 +2655,7 @@ pub fn build_summary(
     let mut prof_cnt: std::collections::BTreeMap<String, [u32; 96]> = Default::default();
     let mut daily: std::collections::BTreeMap<String, (f64, f64)> = Default::default();
     let mut met_min: std::collections::BTreeMap<i64, f64> = Default::default();
+    let mut met_by_utc_min: std::collections::BTreeMap<i64, (f64, u32)> = Default::default();
     let mut movement: std::collections::BTreeMap<i64, readiness::Movement> = Default::default();
     let weight = demo.weight_kg;
     // Resting daily expenditure via ecore's Schofield BMR (by age band + sex), instead
@@ -2697,6 +2712,11 @@ pub fn build_summary(
                     };
                     *met_min.entry((local / 60.0).floor() as i64).or_insert(0.0) +=
                         (mv - 1.0).max(0.0);
+                    let utc_m = met_by_utc_min
+                        .entry((unix / 60.0).floor() as i64)
+                        .or_insert((0.0, 0));
+                    utc_m.0 += mv;
+                    utc_m.1 += 1;
                 }
             }
         }
@@ -2770,6 +2790,25 @@ pub fn build_summary(
         debt_min: &|day| sleep_debt_on(&asleep_by_day, day),
         age: demo.age,
         female: demo.sex == 'F',
+    });
+
+    let sleep_windows: Vec<(f64, f64)> = nights
+        .iter()
+        .map(|nt| {
+            (
+                unix_s_at(nt.start_ds, nt.captured_unix),
+                unix_s_at(nt.end_ds, nt.captured_unix),
+            )
+        })
+        .collect();
+    let stress_out = stress::build(&stress::Inputs {
+        tz,
+        sleep_windows: &sleep_windows,
+        hrv_samples: &all_hrv_samples,
+        green_beats: &all_green_beats,
+        met_by_utc_min: &met_by_utc_min,
+        mornings: &mornings,
+        debt_min: &|day| sleep_debt_on(&asleep_by_day, day),
     });
 
     let hrv_by_night: Vec<Option<f64>> = nights.iter().map(|n| mean(&n.rmssd)).collect();
@@ -2882,7 +2921,18 @@ pub fn build_summary(
             has("real_step_event_feature_1") || has("real_step_event_feature_2"),
             "enable real_steps"
         ),
-        insight("Stress / resilience", false, "needs cloud scores"),
+        insight(
+            "Stress / resilience",
+            stress_out.has_daytime_data || stress_out.resilience_available,
+            if !cap_on(
+                "daytime_hr",
+                has("ibi_and_amplitude_event") || has("green_ibi_quality_event"),
+            ) {
+                "enable daytime_hr for daytime stress"
+            } else {
+                "needs 5 nights or awake HRV"
+            },
+        ),
     ]);
     let mut battery: Option<(i64, i64, Option<f64>)> = None;
     let mut battery_best_unix: Option<f64> = None;
@@ -3037,6 +3087,9 @@ pub fn build_summary(
         "sleep_debt": sleep_debt,
         // Graded stats per morning, oldest first. See `readiness`.
         "readiness": readiness,
+        // Open, on-device Daytime Stress and 14-day Resilience. See `stress`.
+        "stress": stress_out.stress,
+        "resilience": stress_out.resilience,
         // Model-free Symptom Radar: the same four biomarkers the torch illness model
         // eats, judged against the wearer's own baseline. Same JSON shape as
         // IllnessResult so one card renders either source.
@@ -4184,5 +4237,109 @@ mod tests {
             late_rem_false_deep, 0,
             "late-night REM HRV surge (epochs 570..620) must not be misclassified as N3 deep sleep"
         );
+    }
+
+    #[test]
+    fn build_summary_computes_daytime_stress_and_resilience() {
+        let dir = std::env::temp_dir().join(format!("oura-sum-stress-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("ring.db");
+        let _ = std::fs::remove_file(&db);
+        drop(Store::open(&db).unwrap());
+
+        const DAYS: i64 = 7;
+        let (hour, day) = (36_000_i64, 864_000_i64);
+        let anchor_unix = 1_789_257_600_i64; // 2026-09-13 00:00:00 UTC
+        let cap = anchor_unix + DAYS * 86_400;
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let mut seq = 0_i64;
+        let mut add = |tag: i64, name: &str, ds: i64, decoded: Value| {
+            seq += 1;
+            conn.execute(
+                "INSERT INTO events (serial, tag, name, ring_timestamp, body, decoded_json, captured_unix)
+                 VALUES ('S1', ?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![tag, name, ds, seq.to_le_bytes().to_vec(), decoded.to_string(), cap],
+            )
+            .unwrap();
+        };
+        add(0x42, "time_sync", 0, json!({ "unix_time": anchor_unix }));
+
+        let mut events: Vec<(i64, i64, &str, Value)> = Vec::new();
+        for d in 0..DAYS {
+            let bed_start = d * day;
+            let bed_end = bed_start + 8 * hour;
+            events.push((
+                bed_start + 4 * hour,
+                0x5d,
+                "hrv_event",
+                json!({ "hr_bpm": [52, 51, 50], "rmssd_ms": [54, 56, 55], "interval_min": 5 }),
+            ));
+            events.push((
+                bed_end,
+                0x76,
+                "bedtime_period",
+                json!({ "bedtime_start_ds": bed_start, "bedtime_end_ds": bed_end, "duration_hours": 8.0 }),
+            ));
+            // Awake sedentary HRV (10:00..11:00 -> 12 x 5-min samples)
+            let rmssd_vals: Vec<u32> = (0..12)
+                .map(|i| if i < 4 { 32 } else if i < 8 { 46 } else { 64 })
+                .collect();
+            events.push((
+                bed_start + 10 * hour,
+                0x50,
+                "activity_information",
+                json!({ "met": vec![1.1f64; 60] }),
+            ));
+            events.push((
+                bed_start + 11 * hour,
+                0x5d,
+                "hrv_event",
+                json!({ "hr_bpm": vec![68u32; 12], "rmssd_ms": rmssd_vals, "interval_min": 5 }),
+            ));
+            // Active sample at 13:00 with MET 5.0 -> must be rejected by sedentary gate
+            events.push((
+                bed_start + 13 * hour - 3_000,
+                0x50,
+                "activity_information",
+                json!({ "met": vec![5.0f64; 10] }),
+            ));
+            events.push((
+                bed_start + 13 * hour,
+                0x5d,
+                "hrv_event",
+                json!({ "hr_bpm": [140], "rmssd_ms": [18], "interval_min": 5 }),
+            ));
+        }
+        events.sort_by_key(|e| e.0);
+        for (ds, tag, name, decoded) in events {
+            add(tag, name, ds, decoded);
+        }
+        drop(conn);
+
+        let summary = build_summary(&db, 0.0, &NoModelRunner).unwrap();
+        assert_eq!(summary["stress"]["has_daytime_data"], true);
+        let daily = summary["stress"]["daily"].as_object().unwrap();
+        assert_eq!(daily.len(), DAYS as usize, "{summary}");
+        let latest_day = daily.values().next_back().unwrap();
+        assert_eq!(latest_day["valid_samples"], 12, "{latest_day}");
+        assert_eq!(latest_day["rejected_active_samples"], 1, "{latest_day}");
+        assert!(latest_day["stressed_min"].as_u64().unwrap() > 0);
+        assert!(latest_day["restored_min"].as_u64().unwrap() > 0);
+
+        assert_eq!(summary["resilience"]["available"], true, "{}", summary["resilience"]);
+        assert_eq!(summary["resilience"]["provisional"], false);
+        assert!(summary["resilience"]["score"].as_f64().is_some());
+        assert!(summary["resilience"]["level"].as_str().is_some());
+        assert!(summary["resilience"]["grade"].as_str().is_some());
+
+        let insight = summary["device"]["insights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["name"] == "Stress / resilience")
+            .unwrap();
+        assert_eq!(insight["status"], "live", "{insight}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

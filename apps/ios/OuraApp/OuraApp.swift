@@ -699,6 +699,8 @@ enum AppRoute: Hashable {
     case sleepDebt
     case vital(VitalKind)
     case readiness
+    case stress(String)
+    case resilience
 }
 
 enum AppTab: Hashable { case today, sleep, workouts, ring }
@@ -879,6 +881,18 @@ struct RootView: View {
         case .vital(let kind):
             if let s {
                 VitalTrendView(s: s, kind: kind)
+            } else {
+                loadingDestination
+            }
+        case .stress(let day):
+            if let s {
+                DaytimeStressDetailView(s: s, day: day)
+            } else {
+                loadingDestination
+            }
+        case .resilience:
+            if let resilience = s?.resilience {
+                ResilienceDetailView(resilience: resilience)
             } else {
                 loadingDestination
             }

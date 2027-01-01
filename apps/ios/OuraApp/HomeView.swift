@@ -25,6 +25,12 @@ struct HomeView: View {
                         if let night = s.night(forDay: day) { nightCard(night, day) }
                         vitals
                         activityCard(day)
+                        if s.stress != nil {
+                            DaytimeStressHomeCard(summary: s, day: day, open: open)
+                        }
+                    }
+                    if let resilience = s.resilience, resilience.available {
+                        ResilienceHomeCard(resilience: resilience, open: open)
                     }
                 }
                 if !workouts.isEmpty {

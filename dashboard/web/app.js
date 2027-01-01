@@ -188,6 +188,78 @@ function renderReadiness(d, picked = null) {
   box.append(hero, stats, week, foot);
 }
 
+// ── daytime stress & resilience (iOS: StressView.swift) ──────────────────────
+const STRESS_ZONES = {
+  0: { name: "Restored", cls: "restored", color: "var(--stress-restored)" },
+  1: { name: "Relaxed", cls: "relaxed", color: "var(--stress-relaxed)" },
+  2: { name: "Engaged", cls: "engaged", color: "var(--stress-engaged)" },
+  3: { name: "Stressed", cls: "stressed", color: "var(--stress-stressed)" },
+};
+
+const stressDuration = (minutes) => {
+  const m = Math.max(0, Math.round(minutes || 0));
+  const h = Math.floor(m / 60), rem = m % 60;
+  if (h === 0) return `${rem}m`;
+  return rem === 0 ? `${h}h` : `${h}h ${rem}m`;
+};
+
+function stressZoneBar(sd) {
+  const total = Math.max(1, (sd.restored_min || 0) + (sd.relaxed_min || 0) + (sd.engaged_min || 0) + (sd.stressed_min || 0));
+  const bar = el("div", "stress-bar");
+  const parts = [
+    ["restored", sd.restored_min || 0],
+    ["relaxed", sd.relaxed_min || 0],
+    ["engaged", sd.engaged_min || 0],
+    ["stressed", sd.stressed_min || 0],
+  ];
+  bar.innerHTML = parts
+    .filter(([, mins]) => mins > 0)
+    .map(([cls, mins]) => `<i class="sz-${cls}" style="width:${(mins / total * 100).toFixed(1)}%" title="${cap(cls)}: ${stressDuration(mins)}"></i>`)
+    .join("");
+  return bar;
+}
+
+function renderResilience(d) {
+  const panel = $("resilience-panel");
+  const box = $("resilience");
+  if (!panel || !box) return;
+  const r = d.resilience;
+  panel.hidden = !r;
+  if (!r) return;
+  box.innerHTML = "";
+  if (!r.available) {
+    box.append(el("div", "res-sub", `${r.days_with_data ?? 0} of ${r.min_days ?? 5} nights in the past ${r.window_days ?? 14} days`));
+    box.append(el("p", "res-copy", esc(r.explanation || "Wear the ring for at least 5 nights over 14 days to build Resilience.")));
+    return;
+  }
+  const hero = el("div", "res-hero");
+  const meta = el("div", "res-meta");
+  const titleRow = el("div", "res-title-row",
+    `<span class="res-level">${esc(r.level || "Resilience")}</span>` +
+    `<span class="res-score">${r.score != null ? Math.round(r.score) + " / 100" : ""}</span>`);
+  if (r.provisional) titleRow.append(pill("Provisional", "neutral"));
+  meta.append(titleRow, el("div", "res-sub", r.provisional ? "Overnight recovery · waiting for awake HRV" : `${r.window_days || 14}-day strain vs. recovery`));
+  hero.insertAdjacentHTML("beforeend", gradeHtml(r.grade));
+  hero.append(meta);
+  const trendScores = (r.trend || []).map((p) => p.score).filter((x) => x != null);
+  if (trendScores.length > 1) {
+    hero.append(el("div", "res-trend", sparkline(trendScores)));
+  }
+  box.append(hero);
+
+  const axes = el("div", "res-axes");
+  const axisRow = (label, ax, fallback) => el("div", "res-axis",
+    `${gradeHtml(ax && ax.grade)}<div class="res-axis-body">` +
+    `<div class="res-axis-head">${esc(label)}<span>${ax && ax.score != null ? Math.round(ax.score) : "—"}</span></div>` +
+    `<div class="res-axis-note">${esc((ax && ax.note) || fallback)}</div></div>`);
+  axes.append(
+    axisRow("Daytime stress balance", r.daytime, "Needs at least 3 days of awake sedentary HRV"),
+    axisRow("Nighttime recovery", r.nighttime, "Needs 5 nights over the past 14 days"),
+  );
+  box.append(axes);
+  if (r.explanation) box.append(el("p", "res-copy", esc(r.explanation)));
+}
+
 function renderTiles(d) {
   const box = $("tiles");
   box.innerHTML = "";
@@ -246,6 +318,7 @@ function dayKeys(d) {
   (d.nights || []).forEach((n) => { const w = wakeYmd(n); if (w) set.add(w); });
   Object.keys(d.activity_profile || {}).forEach((k) => set.add(k));
   Object.keys(d.activity_daily || {}).forEach((k) => set.add(k));
+  Object.keys((d.stress && d.stress.daily) || {}).forEach((k) => set.add(k));
   (d.activity || []).forEach((s) => { const y = (s.start || "").split(" ")[0]; if (y) set.add(y); });
   return [...set].filter(Boolean).sort().reverse();
 }
@@ -356,6 +429,17 @@ function dayCard(d, ymd) {
   }
   ap.addEventListener("click", () => openDayPage(d, ymd, "activity"));
   card.append(ap);
+
+  const sd = d.stress && d.stress.daily && d.stress.daily[ymd];
+  if (sd && sd.valid_samples > 0) {
+    const stp = el("button", "day-part");
+    stp.type = "button";
+    stp.append(el("div", "dp-head",
+      `<span class="dp-tag">Daytime stress</span><span class="dp-meta">${stressDuration(sd.stressed_min)} stressed · ${stressDuration(sd.restored_min)} restored</span><span class="dp-chev"></span>`));
+    stp.append(stressZoneBar(sd));
+    stp.addEventListener("click", () => openDayPage(d, ymd, "stress"));
+    card.append(stp);
+  }
 
   // heart rate: the tab's 15-minute bars as a strip on the same 24 h as the ridge above
   const hp = el("button", "day-part");
@@ -754,7 +838,7 @@ function openDayPage(d, ymd, focus = null, keepScroll = false) {
   head.append(back, when, exp);
   const cursor = dayCursor(axis);
   const body = el("div", "rpt-body");
-  body.append(sleepSection(d, ymd, axis, cursor), activitySection(d, ymd, axis, cursor), heartSection(ymd, axis, cursor));
+  body.append(sleepSection(d, ymd, axis, cursor), activitySection(d, ymd, axis, cursor), stressSection(d, ymd, axis, cursor), heartSection(ymd, axis, cursor));
   wrap.append(head, body);
   const top = $("page").scrollTop;
   showPage(wrap);
@@ -895,6 +979,7 @@ function exportDayJson(d, ymd, axis) {
       profile_met: (d.activity_profile || {})[ymd] || [],
       workouts: (Array.isArray(d.activity) ? d.activity : []).filter((w) => String(w.start || "").startsWith(ymd)),
     },
+    stress: (d.stress && d.stress.daily && d.stress.daily[ymd]) || null,
     heart_rate: { minutes: hr.minutes || 60, bins: (hr.bins || []).filter((b) => b.unix >= axis.t0 && b.unix < axis.t1) },
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -1358,6 +1443,103 @@ function activitySection(d, ymd, axis, cursor) {
   } else {
     sec.append(el("div", "ad-muted", "No sessions detected this day."));
   }
+  return sec;
+}
+
+// ── daytime stress across the day (shared axis + cursor) ────────────────────
+const STRESS_GAP_S = 30 * 60;
+
+function stressTimelineSvg(samples, axis, w, h) {
+  const pts = (samples || []).filter((p) => Array.isArray(p) && p.length >= 3 && p[0] >= axis.t0 && p[0] <= axis.t1);
+  if (!pts.length) return "";
+  const pad = 6;
+  const x = (t) => axis.frac(t) * w;
+  const y = (v) => pad + (1 - Math.max(0, Math.min(100, v)) / 100) * (h - 2 * pad);
+
+  // Subtle horizontal zone bands (Stressed top -> Restored bottom)
+  const bands = [
+    [75, 100, "var(--stress-stressed)", 0.08],
+    [50, 75, "var(--stress-engaged)", 0.06],
+    [25, 50, "var(--stress-relaxed)", 0.05],
+    [0, 25, "var(--stress-restored)", 0.07],
+  ].map(([lo, hi, color, op]) =>
+    `<rect x="0" y="${y(hi).toFixed(1)}" width="${w}" height="${Math.max(0, y(lo) - y(hi)).toFixed(1)}" fill="${color}" opacity="${op}"/>`
+  ).join("");
+
+  const grid = [25, 50, 75].map((lvl) =>
+    `<line x1="0" x2="${w}" y1="${y(lvl).toFixed(1)}" y2="${y(lvl).toFixed(1)}" stroke="var(--line)" stroke-width="${lvl === 50 ? 0.9 : 0.6}"${lvl === 50 ? ' stroke-dasharray="3 3"' : ""}/>`
+  ).join("");
+
+  // Contiguous segments broken across gaps > 30 min
+  const segs = [[]];
+  pts.forEach((p, i) => {
+    if (i && p[0] - pts[i - 1][0] > STRESS_GAP_S) segs.push([]);
+    segs[segs.length - 1].push([x(p[0]), y(p[1])]);
+  });
+  let lines = "";
+  for (const seg of segs) {
+    if (seg.length > 1) {
+      lines += `<path d="${smoothPath(seg)}" fill="none" stroke="var(--muted)" stroke-width="1.4" opacity="0.65" vector-effect="non-scaling-stroke"/>`;
+    }
+  }
+  const dots = pts.map((p) => {
+    const z = STRESS_ZONES[Math.round(p[2])] || STRESS_ZONES[1];
+    return `<circle cx="${x(p[0]).toFixed(1)}" cy="${y(p[1]).toFixed(1)}" r="2.6" fill="${z.color}"/>`;
+  }).join("");
+  return `<svg class="lane-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${bands}${grid}${lines}${dots}</svg>`;
+}
+
+function stressSection(d, ymd, axis, cursor) {
+  const sec = el("section", "rpt-sec");
+  sec.id = "sec-stress";
+  const sd = d.stress && d.stress.daily && d.stress.daily[ymd];
+  sec.append(secHead("Daytime stress", sd && sd.status && sd.status !== "no_data"
+    ? pill(cap(sd.status.replace(/_/g, " ")), sd.status === "restored" ? "ok" : sd.status === "stressed" ? "warn" : "neutral")
+    : null));
+  if (!sd || !sd.valid_samples) {
+    sec.append(el("p", "hr-note",
+      "No sedentary awake HRV readings for this day yet. Enable Daytime HR and sync to map your daytime stress zones."));
+    return sec;
+  }
+
+  const strip = el("div", "stat-strip");
+  strip.innerHTML =
+    statTile("Stressed", stressDuration(sd.stressed_min)) +
+    statTile("Engaged", stressDuration(sd.engaged_min)) +
+    statTile("Relaxed", stressDuration(sd.relaxed_min)) +
+    statTile("Restored", stressDuration(sd.restored_min));
+  sec.append(strip);
+
+  const legend = el("div", "stress-legend",
+    `<span><i class="sz-restored"></i>Restored</span>` +
+    `<span><i class="sz-relaxed"></i>Relaxed</span>` +
+    `<span><i class="sz-engaged"></i>Engaged</span>` +
+    `<span><i class="sz-stressed"></i>Stressed</span>`);
+  sec.append(legend, stressZoneBar(sd));
+
+  const samples = sd.samples || [];
+  const svg = stressTimelineSvg(samples, axis, 1000, 110);
+  if (svg) {
+    const at = (t) => {
+      const p = nearestPoint(samples, t, 15 * 60);
+      if (!p) return "—";
+      const z = STRESS_ZONES[Math.round(p[2])] || STRESS_ZONES[1];
+      return `${z.name} · ${Math.round(p[1])}`;
+    };
+    sec.append(el("p", "subhead", "Physiological arousal"),
+      tlBox(axis, cursor, [{
+        label: "Daytime stress",
+        summary: `${sd.valid_samples} windows`,
+        height: 110,
+        html: svg,
+        valueAt: at,
+      }]));
+  }
+  const baseSrc = sd.baseline_source === "nocturnal_fallback" ? "nocturnal baseline" : "daytime baseline";
+  const baseNote = sd.baseline_hrv_ms != null ? `vs ${Math.round(sd.baseline_hrv_ms)} ms ${baseSrc}` : "";
+  sec.append(el("p", "stress-note",
+    `Awake sedentary HRV (MET ≤ 1.8) ${baseNote} · ${sd.valid_samples} × 5 min windows` +
+    (sd.rejected_active_samples ? ` (${sd.rejected_active_samples} active excluded)` : "")));
   return sec;
 }
 
@@ -2317,6 +2499,7 @@ async function load() {
   $("digest").innerHTML = (d.digest || "").replace(/([+-]?\d[\d.]*\s?(?:%|bpm|ms|m\/s))/g, '<span class="metric">$1</span>');
   renderActions(d);
   renderReadiness(d);
+  renderResilience(d);
   renderTiles(d);
   HR_QUARTER_LOAD = null;
   renderDay(d);
