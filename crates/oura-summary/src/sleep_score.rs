@@ -68,6 +68,8 @@ pub fn causal_baseline(prior_values: &[f64]) -> Option<(f64, f64)> {
 #[derive(Default, Clone, Copy)]
 pub struct NightInput {
     pub asleep_min: Option<f64>,
+    /// Confirmed daytime nap asleep minutes on the same calendar day (credits duration only).
+    pub nap_asleep_min: Option<f64>,
     pub efficiency_pct: Option<f64>,
     pub onset_latency_min: Option<f64>,
     pub waso_min: Option<f64>,
@@ -125,37 +127,83 @@ fn duration_band(age: f64) -> (f64, f64, f64, f64) {
     }
 }
 
+fn duration_score(hours: f64, age: f64) -> (f64, f64, f64) {
+    let (may_lo, rec_lo, rec_hi, may_hi) = duration_band(age);
+    let score = curve(
+        hours,
+        &[
+            (may_lo - 2.0, 0.0),
+            (may_lo, 50.0),
+            (rec_lo, 90.0),
+            (rec_lo + 0.5, 100.0),
+            (rec_hi, 100.0),
+            (may_hi, 75.0),
+            (may_hi + 2.0, 40.0),
+        ],
+    );
+    (score, rec_lo, rec_hi)
+}
+
+/// Preview how many whole Sleep Score points confirming `extra_nap_min` of nap sleep
+/// would add to `input` (always `>= 0`).
+pub fn estimate_nap_score_delta(input: NightInput, extra_nap_min: f64) -> f64 {
+    if extra_nap_min <= 0.0 {
+        return 0.0;
+    }
+    let Some(base) = score_night(input)["score"].as_f64() else {
+        return 0.0;
+    };
+    let mut with_extra = input;
+    with_extra.nap_asleep_min = Some(input.nap_asleep_min.unwrap_or(0.0) + extra_nap_min);
+    let Some(after) = score_night(with_extra)["score"].as_f64() else {
+        return 0.0;
+    };
+    (after - base).max(0.0)
+}
+
 /// Score one night. Returns `null` when nothing scoreable was supplied.
 pub fn score_night(input: NightInput) -> Value {
     let mut components: Vec<Component> = Vec::new();
+    let nap_min = input.nap_asleep_min.filter(|&m| m.is_finite() && m > 0.0);
+    let mut base_duration_score: Option<f64> = None;
 
     // ── duration (Hirshkowitz 2015) ─────────────────────────────────────────────
     // Weighted highest: it is the best-measured thing a ring reports and the one with
-    // the strongest outcome literature behind it.
+    // the strongest outcome literature behind it. Confirmed same-day naps add to total
+    // sleep duration monotonically so a nap can recover deficit without ever lowering a
+    // score already at peak duration.
     if let Some(asleep_min) = input.asleep_min {
-        let hours = asleep_min / 60.0;
-        let (may_lo, rec_lo, rec_hi, may_hi) = duration_band(input.age);
-        let score = curve(
-            hours,
-            &[
-                (may_lo - 2.0, 0.0),
-                (may_lo, 50.0),
-                (rec_lo, 90.0),
-                (rec_lo + 0.5, 100.0),
-                (rec_hi, 100.0),
-                (may_hi, 75.0),
-                (may_hi + 2.0, 40.0),
-            ],
-        );
+        let main_hours = asleep_min / 60.0;
+        let (base_score, rec_lo, rec_hi) = duration_score(main_hours, input.age);
+        let (score, detail) = if let Some(nm) = nap_min {
+            let combined_hours = (asleep_min + nm) / 60.0;
+            let (with_nap_score, _, _) = duration_score(combined_hours, input.age);
+            base_duration_score = Some(base_score);
+            (
+                base_score.max(with_nap_score),
+                json!({
+                    "value_h": (combined_hours * 10.0).round() / 10.0,
+                    "main_value_h": (main_hours * 10.0).round() / 10.0,
+                    "nap_min": nm.round(),
+                    "recommended_h": [rec_lo, rec_hi],
+                    "source": "Hirshkowitz 2015 (NSF duration)",
+                }),
+            )
+        } else {
+            (
+                base_score,
+                json!({
+                    "value_h": (main_hours * 10.0).round() / 10.0,
+                    "recommended_h": [rec_lo, rec_hi],
+                    "source": "Hirshkowitz 2015 (NSF duration)",
+                }),
+            )
+        };
         components.push(Component {
             key: "duration",
             score,
             weight: 0.30,
-            detail: json!({
-                "value_h": (hours * 10.0).round() / 10.0,
-                "recommended_h": [rec_lo, rec_hi],
-                "source": "Hirshkowitz 2015 (NSF duration)",
-            }),
+            detail,
         });
     }
 
@@ -310,7 +358,7 @@ pub fn score_night(input: NightInput) -> Value {
     let total_weight: f64 = components.iter().map(|c| c.weight).sum();
     let score: f64 = components.iter().map(|c| c.score * c.weight).sum::<f64>() / total_weight;
 
-    json!({
+    let mut out = json!({
         "score": score.round(),
         "grade": crate::readiness::grade(score),
         "components": components
@@ -328,7 +376,20 @@ pub fn score_night(input: NightInput) -> Value {
             })
             .collect::<Vec<_>>(),
         "basis": "published norms (NSF 2015/2017, Boulos 2019)",
-    })
+    });
+    if let (Some(nm), Some(base_dur)) = (nap_min, base_duration_score) {
+        let base_score: f64 = components
+            .iter()
+            .map(|c| {
+                let s = if c.key == "duration" { base_dur } else { c.score };
+                s * c.weight
+            })
+            .sum::<f64>()
+            / total_weight;
+        out["nap_min"] = json!(nm.round());
+        out["nap_bonus_pts"] = json!((score.round() - base_score.round()).max(0.0));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -453,5 +514,44 @@ mod tests {
             calm["score"].as_f64().unwrap() > strained["score"].as_f64().unwrap(),
             "{calm} vs {strained}"
         );
+    }
+
+    #[test]
+    fn confirmed_nap_credits_duration_monotonically_without_penalizing_long_nights() {
+        let short_base = adult(NightInput {
+            asleep_min: Some(6.0 * 60.0),
+            efficiency_pct: Some(90.0),
+            onset_latency_min: Some(15.0),
+            waso_min: Some(15.0),
+            long_awakenings: Some(1.0),
+            deep_pct: Some(18.0),
+            rem_pct: Some(22.0),
+            ..Default::default()
+        });
+        let before = score_night(short_base);
+        let after = score_night(NightInput {
+            nap_asleep_min: Some(45.0),
+            ..short_base
+        });
+        let delta = after["score"].as_f64().unwrap() - before["score"].as_f64().unwrap();
+        assert!(delta > 0.0, "nap should boost a 6h night: {before} -> {after}");
+        assert_eq!(after["nap_min"], 45.0);
+        assert_eq!(after["nap_bonus_pts"], delta);
+        assert_eq!(estimate_nap_score_delta(short_base, 45.0), delta);
+
+        // A 9.0h night is already at peak duration (100); a 45-min nap must NEVER reduce it.
+        let long_base = adult(NightInput {
+            asleep_min: Some(9.0 * 60.0),
+            efficiency_pct: Some(92.0),
+            ..Default::default()
+        });
+        let long_before = score_night(long_base);
+        let long_after = score_night(NightInput {
+            nap_asleep_min: Some(45.0),
+            ..long_base
+        });
+        assert_eq!(long_after["score"], long_before["score"]);
+        assert_eq!(long_after["nap_bonus_pts"], 0.0);
+        assert_eq!(estimate_nap_score_delta(long_base, 45.0), 0.0);
     }
 }

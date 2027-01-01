@@ -21,6 +21,9 @@ struct HomeView: View {
                     if let radar = s.symptoms, radar.available, radar.trafficLight != "NO_SIGNS" {
                         IllnessCard(illness: radar).obsCard()
                     }
+                    if !s.pendingNaps.isEmpty {
+                        PendingNapBanner(naps: s.pendingNaps)
+                    }
                     if let day = s.days.first {
                         if let night = s.night(forDay: day) { nightCard(night, day) }
                         vitals
@@ -78,10 +81,15 @@ struct HomeView: View {
     }
 
     private func nightCard(_ night: NightRow, _ day: String) -> some View {
-        Button { open(.dayReport(ReportSel(day: day, sleep: true))) } label: {
+        let napMin = s.confirmedNapMinutes(forDay: day)
+        let bedDetail = [
+            night.in_bed_h.map { String(format: "%.1f h in bed", $0) },
+            napMin > 0 ? "+\(napDurationText(napMin)) nap" : nil,
+        ].compactMap { $0 }.joined(separator: " · ")
+        return Button { open(.dayReport(ReportSel(day: day, sleep: true))) } label: {
             VStack(alignment: .leading, spacing: 12) {
                 cardHeader(day == DayText.today ? "Last night" : "Night to \(DayText.short(day))",
-                           night.in_bed_h.map { String(format: "%.1f h in bed", $0) })
+                           bedDetail.isEmpty ? nil : bedDetail)
                 if night.hasHypnogram {
                     HypnoCanvas(stages: night.chartStages, span: [0, 1]).frame(height: 76)
                 }
