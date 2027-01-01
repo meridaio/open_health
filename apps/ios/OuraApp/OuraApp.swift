@@ -651,7 +651,10 @@ struct SyncIndicatorButton: View {
     let batteryPct: Int?
     let action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var rotation = 0.0
+
+    private var isSpinning: Bool {
+        Self.shouldSpin(busy: ring.busy, reduceMotion: reduceMotion)
+    }
 
     var body: some View {
         Button(action: action) {
@@ -664,10 +667,17 @@ struct SyncIndicatorButton: View {
                         .stroke(Obs.battery(batteryPct), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }
-                Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Obs.ink)
-                    .rotationEffect(.degrees(rotation))
+                // Drive the spin via a TimelineView that only exists while syncing instead of
+                // a `repeatForever` animation on a persistent Image: an off-screen tab's
+                // `withAnimation` reset can leave a `repeatForever` animation running forever
+                // when returning to the Home tab after sync finishes.
+                if isSpinning {
+                    SpinningSyncIcon()
+                        .transition(.identity)
+                } else {
+                    SyncIcon()
+                        .transition(.identity)
+                }
             }
             .padding(1.25)
             .frame(width: 28, height: 28)
@@ -675,19 +685,38 @@ struct SyncIndicatorButton: View {
         .accessibilityLabel(ring.busy ? "Ring sync in progress" : "Your ring")
         .accessibilityValue(batteryPct.map { "Battery \($0) percent" } ?? "")
         .accessibilityHint("Opens sync, device details and diagnostics")
-        .onAppear(perform: updateAnimation)
-        .onChange(of: ring.busy) { _, _ in updateAnimation() }
-        .onChange(of: reduceMotion) { _, _ in updateAnimation() }
     }
 
-    private func updateAnimation() {
-        if ring.busy && !reduceMotion {
-            rotation = 0
-            withAnimation(.linear(duration: 1.6).repeatForever(autoreverses: false)) {
-                rotation = 360
-            }
-        } else {
-            withAnimation(.easeOut(duration: 0.2)) { rotation = 0 }
+    nonisolated static func shouldSpin(busy: Bool, reduceMotion: Bool) -> Bool {
+        busy && !reduceMotion
+    }
+
+    nonisolated static func rotationDegrees(since start: Date, at now: Date, period: TimeInterval = 1.6) -> Double {
+        guard period.isFinite, period > 0 else { return 0 }
+        let delta = now.timeIntervalSince(start)
+        guard delta.isFinite else { return 0 }
+        let remainder = delta.truncatingRemainder(dividingBy: period)
+        var normalized = remainder < 0 ? remainder + period : remainder
+        if normalized >= period { normalized = 0 }
+        return (normalized / period) * 360
+    }
+}
+
+private struct SyncIcon: View {
+    var body: some View {
+        Image(systemName: "arrow.triangle.2.circlepath")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Obs.ink)
+    }
+}
+
+private struct SpinningSyncIcon: View {
+    @State private var startedAt = Date()
+
+    var body: some View {
+        TimelineView(.animation) { context in
+            SyncIcon()
+                .rotationEffect(.degrees(SyncIndicatorButton.rotationDegrees(since: startedAt, at: context.date)))
         }
     }
 }
