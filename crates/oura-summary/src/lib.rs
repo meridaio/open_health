@@ -21,6 +21,7 @@ pub mod ring_time;
 pub mod sleep_score;
 pub mod stress;
 pub mod symptoms;
+pub mod tags;
 pub mod workout_metrics;
 
 /// An unanchored ring-clock epoch at least this long is worth a warning.
@@ -1943,12 +1944,30 @@ fn make_digest(hrv: &VitalStat, rhr: &VitalStat) -> String {
     s
 }
 
+/// Optional overrides passed to [`build_summary_with_options`].
+#[derive(Clone, Debug, Default)]
+pub struct SummaryOptions {
+    /// Explicit tags journal; when `None`, loaded from `tags_journal.json` beside the DB.
+    pub tags_store: Option<tags::TagsJournal>,
+}
+
 /// Assemble the full dashboard summary as a JSON value. The torch models are
 /// supplied by `runner` (Python subprocess on desktop, [`NoModelRunner`] on iOS).
 pub fn build_summary(
     db: &Path,
     tz: impl Into<OffsetHours>,
     runner: &dyn ModelRunner,
+) -> Result<Value> {
+    build_summary_with_options(db, tz, runner, SummaryOptions::default())
+}
+
+/// Like [`build_summary`], accepting optional sidecar overrides (e.g., an in-memory
+/// [`tags::TagsJournal`] for tests or callers pointing at a read-only seed DB).
+pub fn build_summary_with_options(
+    db: &Path,
+    tz: impl Into<OffsetHours>,
+    runner: &dyn ModelRunner,
+    options: SummaryOptions,
 ) -> Result<Value> {
     let tz = tz.into().0;
     anyhow::ensure!(
@@ -2376,6 +2395,8 @@ pub fn build_summary(
     let mut asleep_by_day: std::collections::BTreeMap<i64, i32> = Default::default();
     let mut incomplete_sleep_days = std::collections::BTreeSet::new();
     let mut mornings: std::collections::BTreeMap<i64, readiness::Morning> = Default::default();
+    let mut tag_metrics_by_day: std::collections::BTreeMap<i64, tags::DayMetrics> = Default::default();
+    let mut tag_night_dur_by_day: std::collections::BTreeMap<i64, f64> = Default::default();
     // (wake date, biomarkers) per night, oldest first — the Symptom Radar input.
     let mut nightly_biomarkers: Vec<(String, symptoms::NightBiomarkers)> = Vec::new();
     // Causal personal baselines for the sleep score's physiology component: for each
@@ -2616,7 +2637,23 @@ pub fn build_summary(
                 prior_main_hrv.push((end_unix, hrv_mean));
             }
         }
-        nights_json.push(night_json);
+        nights_json.push(night_json.clone());
+        {
+            let wake_day = (end_unix as i64 + offset_seconds(tz)).div_euclid(86_400);
+            let in_bed_s = (nt.end_ds - nt.start_ds) as f64 / 10.0;
+            let prev_dur = tag_night_dur_by_day.get(&wake_day).copied().unwrap_or(0.0);
+            if in_bed_s > prev_dur {
+                tag_night_dur_by_day.insert(wake_day, in_bed_s);
+                let dm = tag_metrics_by_day.entry(wake_day).or_default();
+                dm.sleep_score = night_json["sleep_score"]["score"].as_f64();
+                dm.deep_pct = deep_pct_val.as_f64();
+                dm.rem_pct = rem_pct_val.as_f64();
+                dm.efficiency_pct = night_json["efficiency"].as_f64();
+                dm.hrv_ms = raw_mean_hrv;
+                dm.rhr_bpm = raw_lowest_hr;
+                dm.skin_temp_c = nightly_skin_temp(&nt.temp);
+            }
+        }
         if let Some(day) = wake_ymd.clone() {
             nightly_biomarkers.push((
                 day,
@@ -3076,6 +3113,35 @@ pub fn build_summary(
     clock_diag["undated_reasons"] = json!(undated_reasons_json);
     clock_diag["warnings"] = json!(clock_warnings);
 
+    if let Some(arr) = readiness.as_array() {
+        for r in arr {
+            if let (Some(date), Some(score)) = (r["date"].as_str(), r["score"].as_f64()) {
+                if let Ok(day_idx) = tags::parse_ymd(date) {
+                    tag_metrics_by_day.entry(day_idx).or_default().readiness_score = Some(score);
+                }
+            }
+        }
+    }
+    if let Some(daily) = stress_out.stress["daily"].as_object() {
+        for (date, val) in daily {
+            if val["valid_samples"].as_u64().unwrap_or(0) > 0 {
+                if let (Ok(day_idx), Some(stressed)) =
+                    (tags::parse_ymd(date), val["stressed_min"].as_f64())
+                {
+                    tag_metrics_by_day
+                        .entry(day_idx)
+                        .or_default()
+                        .daytime_stress_min = Some(stressed);
+                }
+            }
+        }
+    }
+    let tags_journal = options
+        .tags_store
+        .unwrap_or_else(|| tags::read_tags_journal(db));
+    let reference_day = (now as i64 + offset_seconds(tz)).div_euclid(86_400);
+    let tags_section = tags::build_tags_section(&tags_journal, &tag_metrics_by_day, reference_day);
+
     Ok(json!({
         "generated_at": now,
         "tz": tz,
@@ -3090,6 +3156,8 @@ pub fn build_summary(
         // Open, on-device Daytime Stress and 14-day Resilience. See `stress`.
         "stress": stress_out.stress,
         "resilience": stress_out.resilience,
+        // Tags, daily notes, N-of-1 impact analytics, and experiments. See `tags`.
+        "tags": tags_section,
         // Model-free Symptom Radar: the same four biomarkers the torch illness model
         // eats, judged against the wearer's own baseline. Same JSON shape as
         // IllnessResult so one card renders either source.
@@ -4339,6 +4407,98 @@ mod tests {
             .find(|i| i["name"] == "Stress / resilience")
             .unwrap();
         assert_eq!(insight["status"], "live", "{insight}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_summary_includes_tags_and_impacts() {
+        let dir = std::env::temp_dir().join(format!("oura-summary-tags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("oura.db");
+        drop(Store::open(&db).unwrap());
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let anchor_unix: i64 = 1_789_257_600; // 2026-09-13 00:00:00 UTC
+        let hour = 36_000i64;
+        let day_ds = 864_000i64;
+        let cap = anchor_unix + 8 * 86_400;
+        let mut seq = 0_i64;
+        let mut add = |tag: i64, name: &str, ds: i64, decoded: Value| {
+            seq += 1;
+            conn.execute(
+                "INSERT INTO events (serial, tag, name, ring_timestamp, body, decoded_json, captured_unix) \
+                 VALUES ('S1', ?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![tag, name, ds, seq.to_le_bytes().to_vec(), decoded.to_string(), cap],
+            )
+            .unwrap();
+        };
+        add(0x42, "time_sync", 0, json!({ "unix_time": anchor_unix }));
+        for d in 0..8i64 {
+            let bed_start = d * day_ds;
+            let bed_end = bed_start + 7 * hour;
+            let is_after_late = d >= 1 && d <= 4;
+            add(
+                0x5d,
+                "hrv_event",
+                bed_start + 3 * hour,
+                json!({
+                    "hr_bpm": if is_after_late { vec![60; 6] } else { vec![50; 6] },
+                    "rmssd_ms": if is_after_late { vec![40; 6] } else { vec![65; 6] },
+                    "interval_min": 5
+                }),
+            );
+            add(
+                0x76,
+                "bedtime_period",
+                bed_end,
+                json!({ "bedtime_start_ds": bed_start, "bedtime_end_ds": bed_end, "duration_hours": 7.0 }),
+            );
+        }
+        drop(conn);
+
+        // Tag days 0..=3 with late_meal -> wake dates 1..=4 have higher HR / lower HRV.
+        let base_day = anchor_unix.div_euclid(86_400);
+        for offset in 0..4i64 {
+            let ymd = tags::format_ymd(base_day + offset);
+            tags::add_tag_entry(&db, &ymd, "late_meal", Some("Dinner at 22:00"), None).unwrap();
+        }
+        tags::save_daily_note(&db, &tags::format_ymd(base_day), "Travel week").unwrap();
+        tags::create_experiment(
+            &db,
+            "No late meals",
+            "late_meal",
+            &tags::format_ymd(base_day + 4),
+            &tags::format_ymd(base_day + 7),
+            14,
+            None,
+        )
+        .unwrap();
+
+        let summary = build_summary(&db, 0.0, &NoModelRunner).unwrap();
+        assert_eq!(summary["tags"]["entries_by_day"].as_object().unwrap().len(), 4);
+        assert_eq!(
+            summary["tags"]["notes_by_day"][tags::format_ymd(base_day)],
+            "Travel week"
+        );
+        assert!(summary["tags"]["catalog"].as_array().unwrap().len() >= 10);
+        let impact = summary["tags"]["impacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["tag"] == "late_meal")
+            .unwrap();
+        assert_eq!(impact["sufficient_data"], true, "{impact}");
+        let hrv = impact["metrics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["key"] == "hrv_ms")
+            .unwrap();
+        assert_eq!(hrv["n"], 4, "{hrv}");
+        assert_eq!(hrv["direction"], "worse", "{hrv}");
+        assert_eq!(hrv["confidence"], "low", "n=4 must never claim medium/high confidence");
+        assert_eq!(summary["tags"]["experiments"].as_array().unwrap().len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -39,6 +39,7 @@ metric there once and both clients receive it in the JSON.
 | **Readiness and its five graded stats**, with the last seven mornings | `renderReadiness` | `GradeHero`, `StatStrip` (HomeView.swift), `ReadinessView` (Readiness.swift) | `readiness` | — |
 | **Daytime stress** (awake sedentary HRV timeline + 4-zone breakdown) | `dayCard` strip, `openDayPage`→`stressSection` | `DaytimeStressHomeCard`, `DaytimeStressDetailView`, `DaytimeStressSection` (`StressView.swift`) | `stress` | — (open Rust, `stress.rs`) |
 | **Resilience** (14-day daytime strain vs. overnight recovery, tiers + grade + trend) | `renderResilience` | `ResilienceHomeCard`, `ResilienceCard`, `ResilienceDetailView` (`StressView.swift`) | `resilience` | — (open Rust, `stress.rs`) |
+| **Tags, daily journal & N-of-1 experiments** (evening→next-night impacts with Welch's t-test + sample-size gating) | `tagRow`, `journalSection`, `renderTagsPanel`, `openTagsDialog`, `openTagPicker` | `TagsHomeCard`, `DayJournalSection`, `TagsAnalyticsView`, `TagPickerSheet`, `ExperimentEditorSheet` (`TagsView.swift`) | `tags` (`tags_journal.json` sidecar) | — (open Rust, `tags.rs`) |
 | Digest headline | `load()` digest | `HomeView` digest | `digest` | — |
 | Vitals (HRV/RHR/temp/SpO₂) | `renderTiles` / `VitalCell`-like | `VitalCell` (HomeView.swift) | `vitals`, `nights[]` | — |
 | **Unified day (night + activity)** | `renderDay`, `dayCard` | `HomeView` night and activity cards | `nights[]`, `activity*` | — |

@@ -926,6 +926,7 @@ struct DayReportView: View {
                     }
                     if tab == .sleep { SleepReport(s: s, day: day) }
                     else { ActivityReport(s: s, day: day) }
+                    DayJournalSection(s: s, day: day)
                 }
                 .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 32)
             }

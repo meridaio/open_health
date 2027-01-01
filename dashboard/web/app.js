@@ -18,9 +18,11 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const cap = (s) => esc(s).replace(/^./, (c) => c.toUpperCase());
 const kfmt = (n) => (n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(Math.round(n)));
 
+let CURRENT_DATA = null;
 let CURRENT_PROFILE = null;
 let CURRENT_TZ = 0; // hours from UTC, as the summary reports it
 let LAST_DEVICE_SERIAL = null;
+let OPEN_DAY_YMD = null;
 const browserTzOffset = () => {
   const off = -new Date().getTimezoneOffset() / 60;
   return Number.isFinite(off) ? off : 0;
@@ -319,6 +321,8 @@ function dayKeys(d) {
   Object.keys(d.activity_profile || {}).forEach((k) => set.add(k));
   Object.keys(d.activity_daily || {}).forEach((k) => set.add(k));
   Object.keys((d.stress && d.stress.daily) || {}).forEach((k) => set.add(k));
+  Object.keys((d.tags && d.tags.entries_by_day) || {}).forEach((k) => set.add(k));
+  Object.keys((d.tags && d.tags.notes_by_day) || {}).forEach((k) => set.add(k));
   (d.activity || []).forEach((s) => { const y = (s.start || "").split(" ")[0]; if (y) set.add(y); });
   return [...set].filter(Boolean).sort().reverse();
 }
@@ -389,6 +393,7 @@ function ridgeSvg(profile, nowFraction = null) {
 function dayCard(d, ymd) {
   const card = el("div", "day-card");
   card.append(el("div", "day-date", dayTitle(ymd)));
+  card.append(tagRow(d, ymd, { compact: true }));
 
   const n = nightForDay(d, ymd);
   if (n) {
@@ -792,6 +797,7 @@ function closePage() {
   p.replaceChildren();
   document.body.classList.remove("page-open");
   DAY_NAV = null;
+  OPEN_DAY_YMD = null;
 }
 let DAY_NAV = null; // the open day page's ← / → targets
 document.addEventListener("keydown", (e) => {
@@ -838,9 +844,10 @@ function openDayPage(d, ymd, focus = null, keepScroll = false) {
   head.append(back, when, exp);
   const cursor = dayCursor(axis);
   const body = el("div", "rpt-body");
-  body.append(sleepSection(d, ymd, axis, cursor), activitySection(d, ymd, axis, cursor), stressSection(d, ymd, axis, cursor), heartSection(ymd, axis, cursor));
+  body.append(sleepSection(d, ymd, axis, cursor), activitySection(d, ymd, axis, cursor), stressSection(d, ymd, axis, cursor), heartSection(ymd, axis, cursor), journalSection(d, ymd));
   wrap.append(head, body);
   const top = $("page").scrollTop;
+  OPEN_DAY_YMD = ymd;
   showPage(wrap);
   if (keepScroll) $("page").scrollTop = top;
   else if (focus) wrap.querySelector(`#sec-${focus}`)?.scrollIntoView({ block: "start" });
@@ -2460,6 +2467,446 @@ async function toggleLive() {
   $("live-label").textContent = "Start";
 }
 
+// ── tags, daily journal & N-of-1 experiments ────────────────────────────────
+const DEFAULT_TAG_CATALOG = [
+  { slug: "late_meal", label: "Late meal" },
+  { slug: "alcohol", label: "Alcohol" },
+  { slug: "caffeine_late", label: "Late caffeine" },
+  { slug: "sauna", label: "Sauna" },
+  { slug: "magnesium", label: "Magnesium" },
+  { slug: "travel", label: "Travel" },
+  { slug: "hard_workout", label: "Hard workout" },
+  { slug: "stressful_day", label: "Stressful day" },
+  { slug: "cold_plunge", label: "Cold plunge" },
+  { slug: "sick", label: "Sick" },
+];
+
+const tagCatalogOf = (d) => ((d && d.tags && d.tags.catalog && d.tags.catalog.length) ? d.tags.catalog : DEFAULT_TAG_CATALOG);
+const tagEntriesForDay = (d, ymd) => ((d && d.tags && d.tags.entries_by_day && d.tags.entries_by_day[ymd]) || []);
+const journalNoteForDay = (d, ymd) => ((d && d.tags && d.tags.notes_by_day && d.tags.notes_by_day[ymd]) || "");
+
+function fmtSigned(v, unit, dp = 1) {
+  if (v == null || !Number.isFinite(v)) return "—";
+  const sign = v > 0 ? "+" : "";
+  const formatted = dp === 0 ? String(Math.round(v)) : Number(v).toFixed(dp);
+  return `${sign}${formatted}${unit === "%" ? "%" : " " + unit}`;
+}
+
+function fmtTagClock(unix, tz) {
+  if (!unix || !Number.isFinite(unix)) return "";
+  const off = Number.isFinite(tz) ? tz : CURRENT_TZ;
+  const s = (((Math.floor(unix) + Math.round(off * 3600)) % 86400) + 86400) % 86400;
+  return `${String(Math.floor(s / 3600)).padStart(2, "0")}:${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}`;
+}
+
+function tagRow(d, ymd, opts = {}) {
+  const row = el("div", "tag-row");
+  const entries = tagEntriesForDay(d, ymd);
+  entries.forEach((entry) => {
+    const pillEl = el("span", "tag-pill");
+    const label = el("span");
+    label.textContent = entry.label || entry.tag;
+    pillEl.append(label);
+    const clk = fmtTagClock(entry.timestamp_unix, d && d.tz);
+    if (clk && !opts.compact) {
+      const tm = el("span", "tag-pill-time");
+      tm.textContent = clk;
+      pillEl.append(tm);
+    }
+    if (entry.note && !opts.compact) {
+      const nt = el("span", "tag-pill-note");
+      nt.textContent = entry.note;
+      nt.title = entry.note;
+      pillEl.append(nt);
+    }
+    if (!opts.readOnly) {
+      const del = el("button", "tag-pill-del", "×");
+      del.type = "button";
+      del.setAttribute("aria-label", `Remove ${entry.label || entry.tag}`);
+      del.addEventListener("click", (e) => {
+        e.stopPropagation();
+        deleteTagEntry(entry.id);
+      });
+      pillEl.append(del);
+    }
+    row.append(pillEl);
+  });
+  if (!opts.readOnly) {
+    const add = el("button", "tag-add-btn", "+ Tag");
+    add.type = "button";
+    add.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openTagPicker(CURRENT_DATA || d, ymd);
+    });
+    row.append(add);
+  }
+  return row;
+}
+
+function journalSection(d, ymd) {
+  const sec = el("section", "rpt-sec journal-sec");
+  sec.id = "sec-journal";
+  const openBtn = el("button", "action", "Impacts & experiments");
+  openBtn.type = "button";
+  openBtn.addEventListener("click", () => openTagsDialog(CURRENT_DATA || d, "impacts"));
+  sec.append(secHead("Tags & daily journal", openBtn));
+  sec.append(tagRow(d, ymd, { compact: false }));
+
+  const noteBox = el("div", "journal-note-box");
+  const ta = document.createElement("textarea");
+  ta.rows = 3;
+  ta.maxLength = 1000;
+  ta.placeholder = "How did you feel today? Anything unusual about sleep, travel, training, or meals?";
+  ta.value = journalNoteForDay(d, ymd);
+  ta.setAttribute("aria-label", `Daily note for ${ymd}`);
+  const actions = el("div", "journal-note-actions");
+  const hint = el("span", "muted", "Evening tags align to the following night; daytime stress aligns to the same day.");
+  const save = el("button", "btn-primary", "Save note");
+  save.type = "button";
+  save.addEventListener("click", async () => {
+    save.disabled = true;
+    try {
+      const r = await postDash("/api/journal/note", { day: ymd, note: ta.value });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) {
+        toast(j.error || "Could not save note.", "error");
+        return;
+      }
+      toast("Daily note saved.", "ok");
+      await load();
+    } catch {
+      toast("Couldn't reach the local server.", "error");
+    } finally {
+      save.disabled = false;
+    }
+  });
+  actions.append(hint, save);
+  noteBox.append(ta, actions);
+  sec.append(noteBox);
+  return sec;
+}
+
+async function deleteTagEntry(id) {
+  try {
+    const r = await postDash("/api/tags/delete", { id });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) {
+      toast(j.error || "Could not remove tag.", "error");
+      return;
+    }
+    toast("Tag removed.", "ok");
+    await load();
+  } catch {
+    toast("Couldn't reach the local server.", "error");
+  }
+}
+
+async function deleteExperimentEntry(id) {
+  try {
+    const r = await postDash("/api/experiments/delete", { id });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) {
+      toast(j.error || "Could not delete experiment.", "error");
+      return;
+    }
+    toast("Experiment deleted.", "ok");
+    await load();
+  } catch {
+    toast("Couldn't reach the local server.", "error");
+  }
+}
+
+function openTagPicker(d, ymd) {
+  let dlg = $("tag-picker-dialog");
+  if (!dlg) {
+    dlg = el("dialog", "dialog");
+    dlg.id = "tag-picker-dialog";
+    dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+    document.body.append(dlg);
+  }
+  const catalog = tagCatalogOf(d);
+  let selectedTag = "";
+  const form = el("form");
+  form.method = "dialog";
+  form.innerHTML = `
+    <h3>Add tag · ${esc(dayTitle(ymd))}</h3>
+    <p class="dialog-sub">Pick a preset or enter a custom tag. Stored locally beside your database.</p>
+    <div class="tag-picker-presets" id="tp-presets"></div>
+    <div class="field-row">
+      <div class="field"><label for="tp-custom">Tag</label><input id="tp-custom" type="text" maxlength="48" placeholder="e.g. magnesium, late_meal, travel" /></div>
+      <div class="field"><label for="tp-time">Time (optional)</label><input id="tp-time" type="time" /></div>
+    </div>
+    <div class="field"><label for="tp-note">Note (optional)</label><input id="tp-note" type="text" maxlength="1000" placeholder="Optional context" /></div>
+    <div class="dialog-actions">
+      <button type="button" id="tp-cancel" class="btn-text">Cancel</button>
+      <button type="submit" id="tp-save" class="btn-primary">Add tag</button>
+    </div>`;
+  const presetsBox = form.querySelector("#tp-presets");
+  const customInput = form.querySelector("#tp-custom");
+  catalog.forEach((item) => {
+    const b = el("button", "tag-preset-btn");
+    b.type = "button";
+    b.textContent = item.label || item.slug;
+    b.addEventListener("click", () => {
+      selectedTag = item.label || item.slug;
+      customInput.value = selectedTag;
+      presetsBox.querySelectorAll(".tag-preset-btn").forEach((x) => x.classList.toggle("selected", x === b));
+    });
+    presetsBox.append(b);
+  });
+  form.querySelector("#tp-cancel").addEventListener("click", () => dlg.close());
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const tagVal = customInput.value.trim() || selectedTag;
+    if (!tagVal) { toast("Pick or type a tag name.", "error"); return; }
+    const timeVal = form.querySelector("#tp-time").value;
+    let timestamp_unix = null;
+    if (timeVal && /^\d{2}:\d{2}$/.test(timeVal)) {
+      const [yy, mm, dd] = ymd.split("-").map(Number);
+      const [hh, mn] = timeVal.split(":").map(Number);
+      const tz = d && d.tz != null ? d.tz : CURRENT_TZ;
+      timestamp_unix = Math.floor(Date.UTC(yy, mm - 1, dd, hh, mn) / 1000 - Math.round(tz * 3600));
+    }
+    const noteVal = form.querySelector("#tp-note").value.trim() || null;
+    const saveBtn = form.querySelector("#tp-save");
+    saveBtn.disabled = true;
+    try {
+      const r = await postDash("/api/tags", { day: ymd, tag: tagVal, note: noteVal, timestamp_unix });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) {
+        toast(j.error || "Could not save tag.", "error");
+        return;
+      }
+      dlg.close();
+      toast("Tag logged.", "ok");
+      await load();
+    } catch {
+      toast("Couldn't reach the local server.", "error");
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+  dlg.replaceChildren(form);
+  dlg.showModal();
+}
+
+function renderTagsPanel(d) {
+  const panel = $("tags-panel");
+  const box = $("tags-summary");
+  if (!panel || !box) return;
+  const tags = d && d.tags;
+  panel.hidden = !tags;
+  if (!tags) return;
+  box.innerHTML = "";
+  const list = el("div", "tags-summary-list");
+  const impacts = tags.impacts || [];
+  const sufficient = impacts.filter((i) => i.sufficient_data);
+  const pending = impacts.filter((i) => !i.sufficient_data);
+  const exps = tags.experiments || [];
+  const activeExps = exps.filter((e) => e.status === "active");
+
+  if (!impacts.length && !exps.length) {
+    box.append(el("p", "tags-empty", "Log daily tags like Late meal, Alcohol, or Sauna on any day card to track honest next-night impacts and run self-experiments."));
+    return;
+  }
+
+  let shown = 0;
+  for (const imp of sufficient) {
+    const best = (imp.metrics || [])
+      .filter((m) => m.confidence !== "insufficient" && m.mean_delta != null)
+      .sort((a, b) => Math.abs(b.cohens_d || 0) - Math.abs(a.cohens_d || 0))[0];
+    if (!best) continue;
+    const dp = best.key === "skin_temp_c" ? 2 : (best.key === "daytime_stress_min" ? 0 : 1);
+    const cls = best.direction === "better" ? "ts-delta-better" : (best.direction === "worse" ? "ts-delta-worse" : "ts-delta-neutral");
+    const item = el("div", "tags-summary-item");
+    item.innerHTML = `<span class="ts-name">${esc(imp.label)} · ${esc(best.label)}</span>` +
+      `<span class="ts-meta"><span class="${cls}">${esc(fmtSigned(best.mean_delta, best.unit, dp))}</span> · n=${best.n} <span class="conf-badge conf-${esc(best.confidence)}">${esc(best.confidence)}</span></span>`;
+    list.append(item);
+    if (++shown >= 3) break;
+  }
+  for (const imp of pending.slice(0, Math.max(0, 2 - shown))) {
+    const item = el("div", "tags-summary-item");
+    item.innerHTML = `<span class="ts-name">${esc(imp.label)}</span>` +
+      `<span class="ts-meta">${imp.tagged_days}/${imp.min_samples || 3} nights needed</span>`;
+    list.append(item);
+  }
+  if (activeExps.length) {
+    const exp = activeExps[0];
+    const item = el("div", "tags-summary-item");
+    item.innerHTML = `<span class="ts-name">Exp: ${esc(exp.name)}</span>` +
+      `<span class="ts-meta">${exp.elapsed_days}/${exp.total_days} days</span>`;
+    list.append(item);
+  }
+  box.append(list);
+}
+
+let OPEN_TAGS_TAB = null;
+function openTagsDialog(d, initialTab = "impacts") {
+  let dlg = $("tags-dialog");
+  if (!dlg) {
+    dlg = el("dialog", "dialog tags-dialog");
+    dlg.id = "tags-dialog";
+    dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+    dlg.addEventListener("close", () => { OPEN_TAGS_TAB = null; });
+    document.body.append(dlg);
+  }
+  let tab = initialTab;
+  OPEN_TAGS_TAB = tab;
+  const tags = (d && d.tags) || { impacts: [], experiments: [], catalog: DEFAULT_TAG_CATALOG, min_samples: 3, baseline_window_days: 60 };
+
+  const render = () => {
+    OPEN_TAGS_TAB = tab;
+    const head = el("div", "sd-detail-head");
+    head.innerHTML = `<div><h3>Tags, impacts &amp; experiments</h3><div class="dialog-sub">Evening tags align to next night · ±${tags.baseline_window_days || 60}-day untagged baseline · Welch's t-test</div></div>`;
+    const close = el("button", "dd-close", "×");
+    close.type = "button";
+    close.setAttribute("aria-label", "Close");
+    close.addEventListener("click", () => dlg.close());
+    head.append(close);
+
+    const tabs = el("div", "tags-tabs");
+    [["impacts", "Impact analytics"], ["experiments", "N-of-1 experiments"]].forEach(([id, label]) => {
+      const b = el("button", tab === id ? "active" : "", label);
+      b.type = "button";
+      b.addEventListener("click", () => { tab = id; render(); });
+      tabs.append(b);
+    });
+
+    const content = el("div");
+    if (tab === "impacts") {
+      const impacts = tags.impacts || [];
+      if (!impacts.length) {
+        content.append(el("p", "tags-empty", "No tags logged yet. Use + Tag on any day card or inside the day report."));
+      } else {
+        impacts.forEach((imp) => {
+          const card = el("div", "impact-card");
+          const ih = el("div", "impact-head");
+          ih.innerHTML = `<span class="impact-title">${esc(imp.label)}</span>` +
+            `<span class="impact-sub">${imp.sufficient_data ? `${imp.tagged_days} tagged days` : `${imp.tagged_days}/${imp.min_samples || 3} nights needed`}</span>`;
+          card.append(ih);
+          const ready = (imp.metrics || []).filter((m) => m.confidence !== "insufficient");
+          if (!ready.length) {
+            card.append(el("p", "impact-footnote", `Needs at least ${imp.min_samples || 3} paired nights (and ${imp.min_samples || 3} untagged baseline nights within ±${tags.baseline_window_days || 60} days) before showing deltas.`));
+          } else {
+            const tbl = el("table", "impact-table");
+            tbl.innerHTML = `<thead><tr><th>Metric</th><th>Window</th><th class="num">n / base</th><th class="num">Mean Δ</th><th class="num">Median Δ</th><th class="num">p / d</th><th>Confidence</th></tr></thead>`;
+            const tb = document.createElement("tbody");
+            ready.forEach((m) => {
+              const dp = m.key === "skin_temp_c" ? 2 : (m.key === "daytime_stress_min" ? 0 : 1);
+              const dCls = m.direction === "better" ? "ts-delta-better" : (m.direction === "worse" ? "ts-delta-worse" : "ts-delta-neutral");
+              const pd = `${m.p_value != null ? "p=" + Number(m.p_value).toFixed(3) : "—"} / ${m.cohens_d != null ? "d=" + Number(m.cohens_d).toFixed(2) : "—"}`;
+              const tr = document.createElement("tr");
+              tr.innerHTML = `<td>${esc(m.label)}</td>` +
+                `<td>${m.alignment === "same_day" ? "Same day" : "Next night"}</td>` +
+                `<td class="num">${m.n} / ${m.baseline_n}</td>` +
+                `<td class="num ${dCls}">${esc(fmtSigned(m.mean_delta, m.unit, dp))}</td>` +
+                `<td class="num">${esc(fmtSigned(m.median_delta, m.unit, dp))}</td>` +
+                `<td class="num">${esc(pd)}</td>` +
+                `<td><span class="conf-badge conf-${esc(m.confidence)}">${esc(m.confidence)}</span></td>`;
+              tb.append(tr);
+            });
+            tbl.append(tb);
+            card.append(tbl);
+          }
+          content.append(card);
+        });
+        content.append(el("p", "impact-footnote", "Confidence is strictly sample-size gated: High requires n≥10 & baseline≥10, p<0.05, |d|≥0.4; Medium requires n≥5 & baseline≥5, p<0.10, |d|≥0.25; smaller samples stay Low."));
+      }
+    } else {
+      const exps = tags.experiments || [];
+      if (!exps.length) {
+        content.append(el("p", "tags-empty", "No N-of-1 experiments yet. Start one below to compare an intervention window against your prior baseline."));
+      } else {
+        exps.forEach((exp) => {
+          const card = el("div", "exp-card");
+          const eh = el("div", "exp-head");
+          const titleWrap = el("div");
+          const statusCls = exp.status === "active" ? "ok" : "neutral";
+          titleWrap.innerHTML = `<span class="exp-title">${esc(exp.name)}</span> `;
+          titleWrap.append(pill(cap(exp.status), statusCls));
+          const del = el("button", "btn-danger-text", "Delete");
+          del.type = "button";
+          del.addEventListener("click", () => deleteExperimentEntry(exp.id));
+          eh.append(titleWrap, del);
+          card.append(eh);
+          card.append(el("div", "exp-meta",
+            `${esc(exp.start_day)} → ${esc(exp.end_day)} · ${exp.elapsed_days}/${exp.total_days} days · Tag: ${esc(exp.tag_label || exp.tag)} (${exp.tagged_days_in_window} logged) · ${exp.baseline_days}d baseline`));
+          const pct = Math.max(0, Math.min(100, (exp.elapsed_days / Math.max(1, exp.total_days)) * 100));
+          card.append(el("div", "exp-progress", `<i style="width:${pct.toFixed(1)}%"></i>`));
+          if (exp.note) card.append(el("p", "impact-footnote", esc(exp.note)));
+          const grid = el("div", "exp-grid");
+          (exp.metrics || []).forEach((m) => {
+            const dp = m.key === "daytime_stress_min" ? 0 : 1;
+            const dCls = m.direction === "better" ? "ts-delta-better" : (m.direction === "worse" ? "ts-delta-worse" : "ts-delta-neutral");
+            const val = m.intervention_mean != null ? `${Number(m.intervention_mean).toFixed(dp)} ${m.unit}` : "—";
+            const base = m.baseline_mean != null ? `vs ${Number(m.baseline_mean).toFixed(dp)}` : "no baseline";
+            const deltaText = m.delta != null ? `${fmtSigned(m.delta, m.unit, dp)} (${base})` : `${base} · n=${m.intervention_n}`;
+            const st = el("div", "exp-stat");
+            st.innerHTML = `<div class="exp-stat-k">${esc(m.label)}</div>` +
+              `<div class="exp-stat-v">${esc(val)}</div>` +
+              `<div class="exp-stat-d ${dCls}">${esc(deltaText)}</div>`;
+            grid.append(st);
+          });
+          card.append(grid);
+          content.append(card);
+        });
+      }
+
+      // Experiment creator form
+      const form = el("form", "exp-form");
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const endDate = new Date(); endDate.setDate(endDate.getDate() + 13);
+      const endIso = endDate.toISOString().slice(0, 10);
+      const optsHtml = tagCatalogOf(d).map((c) => `<option value="${esc(c.slug)}">${esc(c.label || c.slug)}</option>`).join("");
+      form.innerHTML = `
+        <h4>Start an N-of-1 experiment</h4>
+        <div class="exp-form-row">
+          <label>Name<input name="name" type="text" maxlength="120" required placeholder="e.g. Magnesium before bed" /></label>
+          <label>Tag<select name="tag">${optsHtml}</select></label>
+        </div>
+        <div class="exp-form-row">
+          <label>Start day<input name="start_day" type="date" required value="${todayIso}" /></label>
+          <label>End day<input name="end_day" type="date" required value="${endIso}" /></label>
+          <label>Baseline days<input name="baseline_days" type="number" min="7" max="60" value="14" /></label>
+        </div>
+        <label>Protocol note (optional)<input name="note" type="text" maxlength="1000" placeholder="e.g. 400mg glycinate 1h before bed" /></label>
+        <div><button class="btn-primary" type="submit">Start experiment</button></div>`;
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(form);
+        const btn = form.querySelector("button[type='submit']");
+        btn.disabled = true;
+        try {
+          const r = await postDash("/api/experiments", {
+            name: String(fd.get("name") || "").trim(),
+            tag: String(fd.get("tag") || "").trim(),
+            start_day: String(fd.get("start_day") || "").trim(),
+            end_day: String(fd.get("end_day") || "").trim(),
+            baseline_days: Number(fd.get("baseline_days") || 14),
+            note: String(fd.get("note") || "").trim() || null,
+          });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok || !j.ok) {
+            toast(j.error || "Could not create experiment.", "error");
+            return;
+          }
+          toast("Experiment started.", "ok");
+          await load();
+        } catch {
+          toast("Couldn't reach the local server.", "error");
+        } finally {
+          btn.disabled = false;
+        }
+      });
+      content.append(form);
+    }
+
+    dlg.replaceChildren(head, tabs, content);
+  };
+  render();
+  if (!dlg.open) dlg.showModal();
+}
+
 // ── load ────────────────────────────────────────────────────
 // show the error in the headline and stop every panel's loading shimmer, so the
 // page reads as "errored" rather than stuck mid-load.
@@ -2491,6 +2938,7 @@ async function load() {
     showLoadError(d.error);
     return;
   }
+  CURRENT_DATA = d;
   CURRENT_PROFILE = d.profile || null;
   CURRENT_TZ = d.tz || 0;
   LAST_DEVICE_SERIAL = d.device && d.device.serial;
@@ -2500,6 +2948,7 @@ async function load() {
   renderActions(d);
   renderReadiness(d);
   renderResilience(d);
+  renderTagsPanel(d);
   renderTiles(d);
   HR_QUARTER_LOAD = null;
   renderDay(d);
@@ -2508,6 +2957,13 @@ async function load() {
   renderCardio(d);
   renderSpo2(d);
   renderDevice(d);
+  if (OPEN_DAY_YMD && !$("page").hidden) {
+    openDayPage(d, OPEN_DAY_YMD, null, true);
+  }
+  const tagsDlg = $("tags-dialog");
+  if (tagsDlg && tagsDlg.open && OPEN_TAGS_TAB) {
+    openTagsDialog(d, OPEN_TAGS_TAB);
+  }
   document.querySelectorAll(".panel").forEach((p, i) => {
     p.classList.add("reveal");
     p.style.setProperty("--d", i * 60 + "ms");
@@ -2519,6 +2975,7 @@ $("live-btn").addEventListener("click", toggleLive);
 $("profile-btn").addEventListener("click", openProfile);
 $("profile-form").addEventListener("submit", saveProfile);
 $("profile-cancel").addEventListener("click", () => $("profile-dialog").close());
+$("tags-open-btn")?.addEventListener("click", () => { if (CURRENT_DATA) openTagsDialog(CURRENT_DATA, "impacts"); });
 load();
 
 // ── research export: raw CSVs for a window, built by oura-summary::research_export ──

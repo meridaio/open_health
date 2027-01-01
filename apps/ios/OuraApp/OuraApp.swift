@@ -701,6 +701,7 @@ enum AppRoute: Hashable {
     case readiness
     case stress(String)
     case resilience
+    case tags
 }
 
 enum AppTab: Hashable { case today, sleep, workouts, ring }
@@ -893,6 +894,12 @@ struct RootView: View {
         case .resilience:
             if let resilience = s?.resilience {
                 ResilienceDetailView(resilience: resilience)
+            } else {
+                loadingDestination
+            }
+        case .tags:
+            if let s {
+                TagsAnalyticsView(s: s)
             } else {
                 loadingDestination
             }
