@@ -2854,9 +2854,11 @@ function openTagsDialog(d, initialTab = "impacts") {
 
       // Experiment creator form
       const form = el("form", "exp-form");
-      const todayIso = new Date().toISOString().slice(0, 10);
-      const endDate = new Date(); endDate.setDate(endDate.getDate() + 13);
-      const endIso = endDate.toISOString().slice(0, 10);
+      const localYmd = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+      const todayDate = new Date();
+      const todayIso = localYmd(todayDate);
+      const endDate = new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate() + 13);
+      const endIso = localYmd(endDate);
       const optsHtml = tagCatalogOf(d).map((c) => `<option value="${esc(c.slug)}">${esc(c.label || c.slug)}</option>`).join("");
       form.innerHTML = `
         <h4>Start an N-of-1 experiment</h4>
