@@ -531,6 +531,29 @@ fn is_rejected_history_cursor(error: &str) -> bool {
     error.contains("extended history request failed with result code 0xff")
 }
 
+/// Check the ring's `daytime_hr` mode and enable `AUTOMATIC` only when currently `OFF`.
+/// Any unsupported-feature or transport error is logged through `progress` and ignored.
+async fn ensure_daytime_hr_enabled(
+    client: &OuraClient<FfiTransport>,
+    progress: &dyn SyncProgressListener,
+) {
+    use oura_protocol::protocol::{feature, feature_mode};
+    match client.feature_status(feature::DAYTIME_HR).await {
+        Ok(status) if status.mode == feature_mode::OFF => {
+            if let Err(error) = client
+                .set_feature_mode(feature::DAYTIME_HR, feature_mode::AUTOMATIC)
+                .await
+            {
+                progress.on_progress(format!("daytime_hr enable skipped: {error}"), 0, 0);
+            }
+        }
+        Ok(_) => {}
+        Err(error) => {
+            progress.on_progress(format!("daytime_hr status skipped: {error}"), 0, 0);
+        }
+    }
+}
+
 #[uniffi::export(async_runtime = "tokio")]
 impl RingSession {
     #[uniffi::constructor]
@@ -762,6 +785,14 @@ impl RingSession {
         // gives the ring the whole drain to finish, so a fast postprocess lands in this
         // sync rather than the next. Fire-and-forget: a refusal is not a sync failure.
         let _ = client.check_sleep_analysis(false).await;
+        // Ensure `daytime_hr` is in automatic mode so awake sedentary pulse/HRV is
+        // recorded for Daytime Stress & Resilience without needing the desktop CLI.
+        // Reads current mode first (no write when already enabled) and never fails sync.
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            ensure_daytime_hr_enabled(&client, progress.as_ref()),
+        )
+        .await;
         let serial = client.serial().await.unwrap_or_else(|_| "unknown".into());
         let info = client.firmware().await.ok();
 
@@ -1306,5 +1337,107 @@ mod raw_event_tests {
         // Cursor in SQLite must still be 202 (batch 1), NOT 204 (batch 2)!
         assert_eq!(store2.lock().unwrap().cursor("S1").unwrap(), 202);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ensure_daytime_hr_enables_only_when_off_and_is_non_fatal() {
+        use oura_protocol::protocol::{feature, feature_mode};
+        struct LogProgress(Mutex<Vec<String>>);
+        impl SyncProgressListener for LogProgress {
+            fn on_progress(&self, stage: String, _: u64, _: u32) {
+                self.0.lock().unwrap().push(stage);
+            }
+        }
+        struct FeatureWriter {
+            tx: broadcast::Sender<Vec<u8>>,
+            current_mode: u8,
+            set_calls: AtomicU32,
+            reject_status: bool,
+        }
+        impl BleWriter for FeatureWriter {
+            fn write(&self, data: Vec<u8>) {
+                let tx = self.tx.clone();
+                // Extended command 0x2f: data[2] is ext tag (0x20 = GetFeatureStatus, 0x22 = SetFeatureMode)
+                if data.first() == Some(&0x2f) && data.len() >= 4 {
+                    match data[2] {
+                        0x20 => {
+                            if self.reject_status {
+                                // Malformed / short reply triggers protocol error
+                                let _ = tx.send(vec![0x2f, 0x01, 0x21]);
+                            } else {
+                                let _ = tx.send(vec![
+                                    0x2f,
+                                    0x06,
+                                    0x21,
+                                    data[3],
+                                    self.current_mode,
+                                    0x00,
+                                    0x00,
+                                    0x00,
+                                ]);
+                            }
+                        }
+                        0x22 => {
+                            self.set_calls.fetch_add(1, Ordering::SeqCst);
+                            assert_eq!(data[3], feature::DAYTIME_HR);
+                            let _ = tx.send(vec![0x2f, 0x03, 0x23, data[3], 0x00]);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        // Case 1: mode == OFF -> sends SetFeatureMode(DAYTIME_HR, AUTOMATIC)
+        let (tx, _) = broadcast::channel(16);
+        let w_off = Arc::new(FeatureWriter {
+            tx: tx.clone(),
+            current_mode: feature_mode::OFF,
+            set_calls: AtomicU32::new(0),
+            reject_status: false,
+        });
+        let client_off = OuraClient::new(FfiTransport {
+            tx,
+            writer: w_off.clone(),
+        });
+        let prog = LogProgress(Mutex::new(Vec::new()));
+        ensure_daytime_hr_enabled(&client_off, &prog).await;
+        assert_eq!(w_off.set_calls.load(Ordering::SeqCst), 1);
+
+        // Case 2: mode == AUTOMATIC -> does NOT send SetFeatureMode
+        let (tx2, _) = broadcast::channel(16);
+        let w_on = Arc::new(FeatureWriter {
+            tx: tx2.clone(),
+            current_mode: feature_mode::AUTOMATIC,
+            set_calls: AtomicU32::new(0),
+            reject_status: false,
+        });
+        let client_on = OuraClient::new(FfiTransport {
+            tx: tx2,
+            writer: w_on.clone(),
+        });
+        ensure_daytime_hr_enabled(&client_on, &prog).await;
+        assert_eq!(w_on.set_calls.load(Ordering::SeqCst), 0);
+
+        // Case 3: unsupported / malformed reply -> non-fatal, logged to progress
+        let (tx3, _) = broadcast::channel(16);
+        let w_err = Arc::new(FeatureWriter {
+            tx: tx3.clone(),
+            current_mode: feature_mode::OFF,
+            set_calls: AtomicU32::new(0),
+            reject_status: true,
+        });
+        let client_err = OuraClient::new(FfiTransport {
+            tx: tx3,
+            writer: w_err.clone(),
+        });
+        ensure_daytime_hr_enabled(&client_err, &prog).await;
+        assert_eq!(w_err.set_calls.load(Ordering::SeqCst), 0);
+        assert!(prog
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.contains("daytime_hr status skipped")));
     }
 }

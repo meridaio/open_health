@@ -26,6 +26,9 @@
   /* letter grades, the same colors as the iOS app */
   --g-s: #8a6200; --g-a: #1e7048; --g-b: #2a5fa8; --g-c: #5d6874;
 
+  /* daytime stress zones (Restored -> Stressed), matching iOS Theme.swift */
+  --stress-restored: #1e7048; --stress-relaxed: #2a5fa8; --stress-engaged: #c98518; --stress-stressed: #b23a2a;
+
   --radius: 10px;
   --radius-sm: 6px;
   --maxw: 1240px;
@@ -89,6 +92,7 @@
     --rem: #6fa1a8;
     --wake: #c1b08f;
     --g-s: #e8c06a; --g-a: #86cda6; --g-b: #93bdf0; --g-c: #a9b5c0;
+    --stress-restored: #86cda6; --stress-relaxed: #93bdf0; --stress-engaged: #e3ae58; --stress-stressed: #f09a86;
     --sheen: none;
     --sheen-strong: none;
     --rim: 0 0 0 1px var(--line);
@@ -115,6 +119,7 @@
   --rem: #6fa1a8;
   --wake: #c1b08f;
   --g-s: #e8c06a; --g-a: #86cda6; --g-b: #93bdf0; --g-c: #a9b5c0;
+  --stress-restored: #86cda6; --stress-relaxed: #93bdf0; --stress-engaged: #e3ae58; --stress-stressed: #f09a86;
   --sheen: none;
   --sheen-strong: none;
   --rim: 0 0 0 1px var(--line);
@@ -1055,3 +1060,42 @@ body.page-open { overflow: hidden; }
   .readiness { grid-template-columns: minmax(0, 1fr); }
   .rd-day { flex: 1; min-width: 0; }
 }
+
+/* ── resilience & daytime stress ─────────────────────────── */
+.resilience { display: flex; flex-direction: column; gap: 12px; }
+.res-hero { display: flex; align-items: center; gap: 14px; }
+.res-hero > .grade { font-size: 46px; line-height: 1; font-weight: 700; }
+.res-meta { flex: 1 1 auto; min-width: 0; }
+.res-title-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.res-level { font-size: 17px; font-weight: 600; color: var(--text); }
+.res-score { font-family: var(--mono); font-size: 15px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.res-sub { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+.res-trend { position: relative; height: 28px; width: 92px; flex: none; }
+.res-trend svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.res-axes { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line-soft); padding-top: 10px; }
+.res-axis { display: flex; align-items: baseline; gap: 10px; }
+.res-axis > .grade { font-size: 20px; width: 18px; flex: none; }
+.res-axis-body { flex: 1 1 auto; min-width: 0; }
+.res-axis-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13px; font-weight: 560; }
+.res-axis-head span { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--text); }
+.res-axis-note { font-size: 12px; color: var(--muted); line-height: 1.4; margin-top: 1px; }
+.res-copy { font-size: 13px; color: var(--muted); line-height: 1.45; margin: 0; }
+
+.stress-bar {
+  display: flex; gap: 2px; height: 7px; border-radius: 999px; overflow: hidden;
+  background: var(--surface-2); margin-top: 8px;
+}
+.stress-bar i { display: block; height: 100%; border-radius: 999px; min-width: 3px; }
+.stress-bar .sz-restored { background: var(--stress-restored); }
+.stress-bar .sz-relaxed  { background: var(--stress-relaxed); }
+.stress-bar .sz-engaged  { background: var(--stress-engaged); }
+.stress-bar .sz-stressed { background: var(--stress-stressed); }
+.stress-legend { display: flex; flex-wrap: wrap; gap: 10px 16px; margin: 10px 0 4px; font-size: 12px; color: var(--muted); }
+.stress-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.stress-legend i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.stress-legend .sz-restored { background: var(--stress-restored); }
+.stress-legend .sz-relaxed  { background: var(--stress-relaxed); }
+.stress-legend .sz-engaged  { background: var(--stress-engaged); }
+.stress-legend .sz-stressed { background: var(--stress-stressed); }
+.stress-note { font-family: var(--mono); font-size: 11px; color: var(--faint); margin: 8px 0 0; }
+

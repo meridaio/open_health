@@ -81,6 +81,20 @@ enum Obs {
         switch s { case 1: return deep; case 2: return light; case 3: return rem; default: return wake }
     }
 
+    // Daytime stress zones: calm green (restored) through sky blue and warm amber to terracotta (stressed).
+    static let stressRestored = good
+    static let stressRelaxed = adaptive(light: 0x2a5fa8, dark: 0x93bdf0)
+    static let stressEngaged = caution
+    static let stressStressed = alert
+    static func stressZone(_ zone: Int) -> Color {
+        switch zone {
+        case 0: return stressRestored
+        case 1: return stressRelaxed
+        case 2: return stressEngaged
+        default: return stressStressed
+        }
+    }
+
     /// Color a delta only when it is large enough to be worth noticing.
     static func tone(delta: Double?, goodWhenPositive: Bool = true, threshold: Double = 8) -> Color {
         guard let d = delta else { return chart }
