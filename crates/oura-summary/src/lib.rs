@@ -13,6 +13,7 @@
 //! *render* it: web `dashboard/web/app.js`, iOS `apps/ios/OuraApp/OuraApp.swift`. See
 //! `docs/clients.md`.
 
+pub mod cloud_import;
 pub mod hourly_hr;
 pub mod open_staging;
 pub mod readiness;
@@ -1740,10 +1741,11 @@ fn feat(name: &str, on: bool, feature: &str) -> Value {
 /// model hypnogram so cycle/awakening counts reflect real architecture, not 30 s noise
 /// (clinical scoring smooths the same way before deriving events).
 /// Hypnograms that come from Oura's own staging: `nssa` (the official app's
-/// sleepstaging model) and `ring` (the ring's own `sleep_phase_data`).
+/// sleepstaging model), `ring` (the ring's own `sleep_phase_data`), and `oura_cloud`
+/// (imported from an Oura Cloud export).
 /// Mirrors `Sleep.isOuraStaging` in Reports.swift.
 pub fn is_oura_staging(source: Option<&str>) -> bool {
-    matches!(source, Some("nssa") | Some("ring"))
+    matches!(source, Some("nssa") | Some("ring") | Some("oura_cloud"))
 }
 
 /// Hypnograms that must be shown as-is without extra smoothing: Oura's own staging
@@ -1962,17 +1964,30 @@ pub fn build_summary(
     });
     let db = db_abs.as_path();
     let demo = read_profile(db);
+    let cloud_history = cloud_import::load_cloud_history(db);
+    let cloud_status = cloud_import::cloud_import_status(db);
     let _ = Store::migrate_if_writable(db);
-    let store = Store::open_read_only(db).context("opening DB")?;
-    let events = store.decoded_events().context("reading events")?;
-    if events.is_empty() {
+    let store = Store::open_read_only(db).ok();
+    let events = match &store {
+        Some(s) => s.decoded_events().context("reading events")?,
+        None if !cloud_history.is_empty() => Vec::new(),
+        None => {
+            return Err(anyhow!(
+                "opening DB: {} not found — run `oura sync` or import Oura Cloud history first",
+                db.display()
+            ));
+        }
+    };
+    if events.is_empty() && cloud_history.is_empty() {
         return Err(anyhow!(
             "no decoded events in {} — run `oura sync` first",
             db.display()
         ));
     }
-    let (raw_events_total, decoded_events_total) =
-        store.event_totals().unwrap_or((events.len(), events.len()));
+    let (raw_events_total, decoded_events_total) = store
+        .as_ref()
+        .and_then(|s| s.event_totals().ok())
+        .unwrap_or((events.len(), events.len()));
     let clock = RingClock::from_events(&events);
     let history_stats = clock.trusted_history_stats(&events, tz);
     let unix_s_at = |ds: i64, captured_unix: i64| clock.unix_s(ds, captured_unix);
@@ -2305,12 +2320,16 @@ pub fn build_summary(
         cva,
         activity: activity_raw,
         illness,
-    } = runner.run(ModelInputs {
-        db,
-        tz,
-        demo: &demo,
-        sleep_ranges: &sleep_ranges,
-    });
+    } = if events.is_empty() {
+        ModelOutputs::default()
+    } else {
+        runner.run(ModelInputs {
+            db,
+            tz,
+            demo: &demo,
+            sleep_ranges: &sleep_ranges,
+        })
+    };
 
     let mut hyps: std::collections::HashMap<(i64, i64), Value> = sleep_batch
         .as_ref()
@@ -2378,6 +2397,8 @@ pub fn build_summary(
     let mut mornings: std::collections::BTreeMap<i64, readiness::Morning> = Default::default();
     // (wake date, biomarkers) per night, oldest first — the Symptom Radar input.
     let mut nightly_biomarkers: Vec<(String, symptoms::NightBiomarkers)> = Vec::new();
+    let mut hrv_by_night: Vec<Option<f64>> = Vec::new();
+    let mut rhr_by_night: Vec<Option<f64>> = Vec::new();
     // Causal personal baselines for the sleep score's physiology component: for each
     // main sleep (>= MIN_BASELINE_SLEEP_DS), only strictly preceding main-sleep nights
     // (`end_unix <= start_unix`) in resolved chronological order may contribute. Naps
@@ -2386,247 +2407,573 @@ pub fn build_summary(
     // self-inclusion or future-data leakage.
     let mut prior_main_rhr: Vec<(f64, f64)> = Vec::new();
     let mut prior_main_hrv: Vec<(f64, f64)> = Vec::new();
+
+    // Real BLE ring nights always take precedence over imported Oura Cloud history on
+    // overlapping wake dates or overlapping time intervals.
+    let mut ring_wake_ymds: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut ring_intervals: Vec<(f64, f64)> = Vec::with_capacity(nights.len());
     for nt in &nights {
-        let hyp = hyps.get(&(nt.start_ds, nt.captured_unix));
-        let raw_stages: Vec<i64> = hyp
-            .and_then(|h| h["stages"].as_array())
-            .map(|s| s.iter().filter_map(|x| x.as_i64()).collect())
-            .unwrap_or_default();
-        // Oura's own hypnograms (NSSA on the phone, or the ring's sleep_phase_data) are
-        // shown verbatim: the official app neither smooths them again nor invents deep
-        // sleep. Only our signal-derived estimate gets the ≈2.5 min majority filter and
-        // the N3 recovery, for the displayed hypnogram AND the derived metrics alike.
-        let staging_source = hyp.and_then(|h| h["source"].as_str());
-        // Oura's stages and our network's output are final: no extra smoothing or refinement.
-        let final_stages = is_final_staging(staging_source);
-        let mut full_stages = if final_stages {
-            raw_stages.clone()
-        } else {
-            smooth_stages(&raw_stages, 5)
-        };
-        if !final_stages
-            && !full_stages.is_empty()
-            && !full_stages.contains(&1)
-            && hyp.and_then(|h| h["deep_pct"].as_f64()).unwrap_or(0.0) == 0.0
-            && nt.hr_t.len() >= 12
-        {
-            full_stages = refine_deep_stages_with_hrv(
-                &full_stages,
-                &nt.hr_t,
-                &nt.hrv_t,
-                &nt.motion_t,
-                nt.start_ds,
-                nt.end_ds,
-            );
+        let s = unix_s_at(nt.start_ds, nt.captured_unix);
+        let e = unix_s_at(nt.end_ds, nt.captured_unix);
+        ring_wake_ymds.insert(ymd_label(e, tz));
+        ring_intervals.push((s, e));
+    }
+
+    enum TimelineNight {
+        Ring(usize),
+        Cloud(usize),
+    }
+    let mut timeline: Vec<(f64, f64, TimelineNight)> =
+        Vec::with_capacity(nights.len() + cloud_history.sleeps.len());
+    for (i, nt) in nights.iter().enumerate() {
+        timeline.push((
+            unix_s_at(nt.start_ds, nt.captured_unix),
+            unix_s_at(nt.end_ds, nt.captured_unix),
+            TimelineNight::Ring(i),
+        ));
+    }
+    let mut cloud_nights_used = 0usize;
+    for (i, cs) in cloud_history.sleeps.iter().enumerate() {
+        let s = cs.bedtime_start_unix;
+        let e = cs.bedtime_end_unix;
+        let wake_ymd = ymd_label(e, tz);
+        if ring_wake_ymds.contains(&wake_ymd) || ring_wake_ymds.contains(&cs.day) {
+            continue;
         }
-        let valid_stage_count = full_stages.iter().filter(|c| (1..=4).contains(*c)).count();
-        let (deep_pct_val, light_pct_val, rem_pct_val, wake_pct_val) = if valid_stage_count > 0
-            && full_stages.contains(&1)
-            && hyp.and_then(|h| h["deep_pct"].as_f64()).unwrap_or(0.0) == 0.0
-        {
-            let pct_of = |code: i64| -> Value {
-                let c = full_stages.iter().filter(|&&x| x == code).count();
-                json!(((c as f64 / valid_stage_count as f64) * 100.0).round() as i64)
-            };
-            (pct_of(1), pct_of(2), pct_of(3), pct_of(4))
-        } else {
-            (
-                hyp.map(|h| h["deep_pct"].clone()).unwrap_or(Value::Null),
-                hyp.map(|h| h["light_pct"].clone()).unwrap_or(Value::Null),
-                hyp.map(|h| h["rem_pct"].clone()).unwrap_or(Value::Null),
-                hyp.map(|h| h["wake_pct"].clone()).unwrap_or(Value::Null),
-            )
-        };
-        let stage_cells = (!full_stages.is_empty()).then(|| downsample_codes(&full_stages, 120));
-        let complete_staging =
-            !full_stages.is_empty() && full_stages.iter().all(|c| (1..=4).contains(c));
-        let coverage_pct = (!full_stages.is_empty()).then(|| {
-            full_stages.iter().filter(|c| (1..=4).contains(*c)).count() as f64
-                / full_stages.len() as f64
-                * 100.0
-        });
-        let in_bed_s = (nt.end_ds - nt.start_ds) as f64 / 10.0;
-        let (metrics, asleep_s) = sleep_metrics(&full_stages, in_bed_s);
-        let autonomic =
-            autonomic_by_stage(&nt.hrv_t, &nt.hr_t, &full_stages, nt.start_ds, nt.end_ds);
-        let start_unix = unix_s_at(nt.start_ds, nt.captured_unix);
-        let end_unix = unix_s_at(nt.end_ds, nt.captured_unix);
-        let raw_start_unix = unix_s_at(nt.raw_start_ds, nt.captured_unix);
-        let raw_end_unix = unix_s_at(nt.raw_end_ds, nt.captured_unix);
-        // time-true lane points on this night's clock (see `timed_series`)
-        let timed = |v: &[(i64, f64)], dp: i32| {
-            timed_series(v, nt.start_ds, nt.end_ds, SERIES_MAX, dp, |ds| {
-                unix_s_at(ds, nt.captured_unix)
-            })
-        };
-        let span_ds = (nt.end_ds - nt.start_ds).max(1) as f64;
-        let temp_span = match (nt.temp_start_ds, nt.temp_end_ds) {
-            (Some(start), Some(end)) => Some([
-                ((start - nt.start_ds) as f64 / span_ds).clamp(0.0, 1.0),
-                ((end - nt.start_ds) as f64 / span_ds).clamp(0.0, 1.0),
-            ]),
-            _ => None,
-        };
-        if !complete_staging {
-            incomplete_sleep_days.insert((end_unix as i64 + offset_seconds(tz)).div_euclid(86_400));
+        let overlaps_ring = ring_intervals
+            .iter()
+            .any(|&(rs, re)| s <= re + 1800.0 && e >= rs - 1800.0);
+        if overlaps_ring {
+            continue;
         }
-        if asleep_s > 0 {
-            let wake_day = (end_unix as i64 + offset_seconds(tz)).div_euclid(86_400);
-            *asleep_by_day.entry(wake_day).or_default() += asleep_s;
-        }
-        let raw_lowest_hr = {
-            let lowest = nt.hr.iter().cloned().fold(f64::INFINITY, f64::min);
-            lowest.is_finite().then_some(lowest)
-        };
-        let raw_mean_hrv = mean(&nt.rmssd);
-        let night_rhr = raw_lowest_hr.map(|x| x.round());
-        let night_hrv = raw_mean_hrv.map(|x| x.round());
-        let night_breath = median_of(&nt.breath);
-        let is_main_sleep = (nt.end_ds - nt.start_ds) >= sleep_score::MIN_BASELINE_SLEEP_DS;
-        let rhr_baseline = if is_main_sleep {
-            let priors: Vec<f64> = prior_main_rhr
-                .iter()
-                .filter(|&&(prev_end, _)| prev_end <= start_unix)
-                .map(|&(_, v)| v)
-                .collect();
-            sleep_score::causal_baseline(&priors)
-        } else {
-            None
-        };
-        let hrv_baseline = if is_main_sleep {
-            let priors: Vec<f64> = prior_main_hrv
-                .iter()
-                .filter(|&&(prev_end, _)| prev_end <= start_unix)
-                .map(|&(_, v)| v)
-                .collect();
-            sleep_score::causal_baseline(&priors)
-        } else {
-            None
-        };
-        let wake_ymd = Some(ymd_label(end_unix, tz));
-        // The official app's main hypnogram: the 30 s stages folded into 5-minute
-        // blocks (Android `SleepPhaseConverter.aggregate30SecTo5Min`).
-        let stages_5min = (final_stages && !full_stages.is_empty())
-            .then(|| aggregate_30s_to_5min(&full_stages));
-        // Wall-clock start (unix s) of stages_full[0] when the stager reports it: NSSA
-        // epochs sit on the 30 s grid floor30(bedtime start), not on start_ds.
-        let stages_t0_unix = hyp.and_then(|h| h["stages_t0_unix"].as_f64());
-        let mut night_json = json!({
-            "date": date_label(start_unix, tz),
-            "ymd": ymd_label(start_unix, tz),
-            // The morning you woke up: what the apps group a night under. Computed
-            // here so the clients never have to guess it from the clock strings.
-            "wake_ymd": ymd_label(end_unix, tz),
-            "start_unix": start_unix.round() as i64,
-            "end_unix": end_unix.round() as i64,
-            "clock_source": clock.resolve(nt.end_ds, nt.captured_unix).source.label(),
-            "start_ds": nt.start_ds, // exact bedtime key
-            "end_ds": nt.end_ds,
-            // Android's interim schema likewise preserves bedtime_start/end_original
-            // beside detector-adjusted bounds. Keep both for audits and future models.
-            "raw_start_ds": nt.raw_start_ds,
-            "raw_end_ds": nt.raw_end_ds,
-            "bedtime_adjusted": nt.start_ds != nt.raw_start_ds || nt.end_ds != nt.raw_end_ds,
-            "bedtime_manual": nt.manual_bedtime,
-            "raw_start": hm(raw_start_unix, tz),
-            "raw_end": hm(raw_end_unix, tz),
-            "start": hm(start_unix, tz),
-            "end": hm(end_unix, tz),
-            "in_bed_h": ((nt.end_ds - nt.start_ds) as f64 / 10.0 / 3600.0 * 10.0).round() / 10.0,
-            "hrv_ms": night_hrv,
-            "rhr": night_rhr,
-            "skin_temp": nightly_skin_temp(&nt.temp).map(|x| (x * 10.0).round() / 10.0),
-            "spo2_mean": mean(&nt.spo2).map(|x| x.round()),
-            "deep_pct": deep_pct_val,
-            "light_pct": light_pct_val,
-            "rem_pct": rem_pct_val,
-            "wake_pct": wake_pct_val,
-            "efficiency": hyp.map(|h| h["efficiency_pct"].clone()),
-            "stages": stage_cells,
-            "staging_source": staging_source,
-            "staging_coverage_pct": coverage_pct,
-            "staging_complete": complete_staging,
-            "captured_unix": nt.captured_unix,
-            // full-resolution hypnogram + aligned raw signals for the detail page's
-            // stacked polysomnograph (empty arrays stay out of the way when absent).
-            "stages_full": (!full_stages.is_empty()).then_some(full_stages),
-            "series": {
-                "hr": series(&nt.hr, 0),
-                "hrv": series(&nt.rmssd, 0),
-                "temp": series(&nt.temp, 2),
-                "temp_span": temp_span,
-                "spo2": series(&nt.spo2, 0),
-                "motion": nt.motion,
-                "motion_time": nt.motion_t.iter().map(|(ds, _)|
-                    ((*ds - nt.start_ds) as f64 / span_ds).clamp(0.0, 1.0)).collect::<Vec<_>>(),
-            },
-            // the same lanes as time-true [unix_s, value] points (gaps stay gaps), for
-            // charts that share a time axis; `series` above keeps its iOS contract
-            "series_t": {
-                "hr": timed(&nt.hr_t, 0),
-                "hrv": timed(&nt.hrv_t, 0),
-                "temp": timed(&nt.temp_t, 2),
-                "spo2": timed(&nt.spo2_t, 0),
-                "motion": timed(&nt.motion_t, 0),
-            },
-            "metrics": metrics,
-            // mean HR/HRV per sleep stage (deep/light/rem) — deep-sleep HRV is the
-            // recovery-relevant number; null when there's no hypnogram.
-            "autonomic": autonomic,
-            // A score whose every threshold traces to a paper rather than to a fit
-            // against Oura's own number. See `sleep_score`.
-            "sleep_score": if complete_staging { sleep_score::score_night(sleep_score::NightInput {
-                asleep_min: (asleep_s > 0).then(|| asleep_s as f64 / 60.0),
-                efficiency_pct: hyp.and_then(|h| h["efficiency_pct"].as_f64()),
-                onset_latency_min: metrics["sol_min"].as_f64(),
-                waso_min: metrics["waso_min"].as_f64(),
-                long_awakenings: metrics["long_awakenings"].as_f64(),
-                deep_pct: deep_pct_val.as_f64(),
-                rem_pct: rem_pct_val.as_f64(),
-                rhr: night_rhr,
-                rhr_baseline,
-                hrv_ms: night_hrv,
-                hrv_baseline,
-                age: demo.age,
-            }) } else { Value::Null },
-            "breath_rate": night_breath.map(|b| (b * 10.0).round() / 10.0),
-        });
-        night_json["stages_5min"] = json!(stages_5min);
-        night_json["stages_t0_unix"] = json!(stages_t0_unix);
-        night_json["staging_confidence_pct"] = hyp.map_or(Value::Null, |h| h["confidence_pct"].clone());
-        night_json["staging_reference"] = hyp.map_or(Value::Null, |h| h["reference"].clone());
-        if is_main_sleep {
-            // The longest sleep of a morning speaks for the day, as it does in both clients.
-            let wake_day = (end_unix as i64 + offset_seconds(tz)).div_euclid(86_400);
-            let in_bed_s = (nt.end_ds - nt.start_ds) as f64 / 10.0;
-            let entry = mornings.entry(wake_day).or_default();
-            if in_bed_s > entry.in_bed_s {
-                *entry = readiness::Morning {
-                    in_bed_s,
-                    sleep_score: night_json["sleep_score"]["score"].as_f64(),
-                    hrv_ms: raw_mean_hrv,
-                    lowest_hr: raw_lowest_hr,
-                    skin_temp: nightly_skin_temp(&nt.temp),
+        cloud_nights_used += 1;
+        timeline.push((s, e, TimelineNight::Cloud(i)));
+    }
+    timeline.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+
+    for (_, _, entry_kind) in timeline {
+        match entry_kind {
+            TimelineNight::Ring(idx) => {
+                let nt = &nights[idx];
+                let hyp = hyps.get(&(nt.start_ds, nt.captured_unix));
+                let raw_stages: Vec<i64> = hyp
+                    .and_then(|h| h["stages"].as_array())
+                    .map(|s| s.iter().filter_map(|x| x.as_i64()).collect())
+                    .unwrap_or_default();
+                // Oura's own hypnograms (NSSA on the phone, or the ring's sleep_phase_data) are
+                // shown verbatim: the official app neither smooths them again nor invents deep
+                // sleep. Only our signal-derived estimate gets the ≈2.5 min majority filter and
+                // the N3 recovery, for the displayed hypnogram AND the derived metrics alike.
+                let staging_source = hyp.and_then(|h| h["source"].as_str());
+                // Oura's stages and our network's output are final: no extra smoothing or refinement.
+                let final_stages = is_final_staging(staging_source);
+                let mut full_stages = if final_stages {
+                    raw_stages.clone()
+                } else {
+                    smooth_stages(&raw_stages, 5)
                 };
+                if !final_stages
+                    && !full_stages.is_empty()
+                    && !full_stages.contains(&1)
+                    && hyp.and_then(|h| h["deep_pct"].as_f64()).unwrap_or(0.0) == 0.0
+                    && nt.hr_t.len() >= 12
+                {
+                    full_stages = refine_deep_stages_with_hrv(
+                        &full_stages,
+                        &nt.hr_t,
+                        &nt.hrv_t,
+                        &nt.motion_t,
+                        nt.start_ds,
+                        nt.end_ds,
+                    );
+                }
+                let valid_stage_count = full_stages.iter().filter(|c| (1..=4).contains(*c)).count();
+                let (deep_pct_val, light_pct_val, rem_pct_val, wake_pct_val) = if valid_stage_count > 0
+                    && full_stages.contains(&1)
+                    && hyp.and_then(|h| h["deep_pct"].as_f64()).unwrap_or(0.0) == 0.0
+                {
+                    let pct_of = |code: i64| -> Value {
+                        let c = full_stages.iter().filter(|&&x| x == code).count();
+                        json!(((c as f64 / valid_stage_count as f64) * 100.0).round() as i64)
+                    };
+                    (pct_of(1), pct_of(2), pct_of(3), pct_of(4))
+                } else {
+                    (
+                        hyp.map(|h| h["deep_pct"].clone()).unwrap_or(Value::Null),
+                        hyp.map(|h| h["light_pct"].clone()).unwrap_or(Value::Null),
+                        hyp.map(|h| h["rem_pct"].clone()).unwrap_or(Value::Null),
+                        hyp.map(|h| h["wake_pct"].clone()).unwrap_or(Value::Null),
+                    )
+                };
+                let stage_cells = (!full_stages.is_empty()).then(|| downsample_codes(&full_stages, 120));
+                let complete_staging =
+                    !full_stages.is_empty() && full_stages.iter().all(|c| (1..=4).contains(c));
+                let coverage_pct = (!full_stages.is_empty()).then(|| {
+                    full_stages.iter().filter(|c| (1..=4).contains(*c)).count() as f64
+                        / full_stages.len() as f64
+                        * 100.0
+                });
+                let in_bed_s = (nt.end_ds - nt.start_ds) as f64 / 10.0;
+                let (metrics, asleep_s) = sleep_metrics(&full_stages, in_bed_s);
+                let autonomic =
+                    autonomic_by_stage(&nt.hrv_t, &nt.hr_t, &full_stages, nt.start_ds, nt.end_ds);
+                let start_unix = unix_s_at(nt.start_ds, nt.captured_unix);
+                let end_unix = unix_s_at(nt.end_ds, nt.captured_unix);
+                let raw_start_unix = unix_s_at(nt.raw_start_ds, nt.captured_unix);
+                let raw_end_unix = unix_s_at(nt.raw_end_ds, nt.captured_unix);
+                // time-true lane points on this night's clock (see `timed_series`)
+                let timed = |v: &[(i64, f64)], dp: i32| {
+                    timed_series(v, nt.start_ds, nt.end_ds, SERIES_MAX, dp, |ds| {
+                        unix_s_at(ds, nt.captured_unix)
+                    })
+                };
+                let span_ds = (nt.end_ds - nt.start_ds).max(1) as f64;
+                let temp_span = match (nt.temp_start_ds, nt.temp_end_ds) {
+                    (Some(start), Some(end)) => Some([
+                        ((start - nt.start_ds) as f64 / span_ds).clamp(0.0, 1.0),
+                        ((end - nt.start_ds) as f64 / span_ds).clamp(0.0, 1.0),
+                    ]),
+                    _ => None,
+                };
+                if !complete_staging {
+                    incomplete_sleep_days.insert((end_unix as i64 + offset_seconds(tz)).div_euclid(86_400));
+                }
+                if asleep_s > 0 {
+                    let wake_day = (end_unix as i64 + offset_seconds(tz)).div_euclid(86_400);
+                    *asleep_by_day.entry(wake_day).or_default() += asleep_s;
+                }
+                let raw_lowest_hr = {
+                    let lowest = nt.hr.iter().cloned().fold(f64::INFINITY, f64::min);
+                    lowest.is_finite().then_some(lowest)
+                };
+                let raw_mean_hrv = mean(&nt.rmssd);
+                let night_rhr = raw_lowest_hr.map(|x| x.round());
+                let night_hrv = raw_mean_hrv.map(|x| x.round());
+                let night_breath = median_of(&nt.breath);
+                hrv_by_night.push(raw_mean_hrv);
+                rhr_by_night.push(raw_lowest_hr);
+                let is_main_sleep = (nt.end_ds - nt.start_ds) >= sleep_score::MIN_BASELINE_SLEEP_DS;
+                let rhr_baseline = if is_main_sleep {
+                    let priors: Vec<f64> = prior_main_rhr
+                        .iter()
+                        .filter(|&&(prev_end, _)| prev_end <= start_unix)
+                        .map(|&(_, v)| v)
+                        .collect();
+                    sleep_score::causal_baseline(&priors)
+                } else {
+                    None
+                };
+                let hrv_baseline = if is_main_sleep {
+                    let priors: Vec<f64> = prior_main_hrv
+                        .iter()
+                        .filter(|&&(prev_end, _)| prev_end <= start_unix)
+                        .map(|&(_, v)| v)
+                        .collect();
+                    sleep_score::causal_baseline(&priors)
+                } else {
+                    None
+                };
+                let wake_ymd = Some(ymd_label(end_unix, tz));
+                // The official app's main hypnogram: the 30 s stages folded into 5-minute
+                // blocks (Android `SleepPhaseConverter.aggregate30SecTo5Min`).
+                let stages_5min = (final_stages && !full_stages.is_empty())
+                    .then(|| aggregate_30s_to_5min(&full_stages));
+                // Wall-clock start (unix s) of stages_full[0] when the stager reports it: NSSA
+                // epochs sit on the 30 s grid floor30(bedtime start), not on start_ds.
+                let stages_t0_unix = hyp.and_then(|h| h["stages_t0_unix"].as_f64());
+                let mut night_json = json!({
+                    "source": "ring",
+                    "date": date_label(start_unix, tz),
+                    "ymd": ymd_label(start_unix, tz),
+                    // The morning you woke up: what the apps group a night under. Computed
+                    // here so the clients never have to guess it from the clock strings.
+                    "wake_ymd": ymd_label(end_unix, tz),
+                    "start_unix": start_unix.round() as i64,
+                    "end_unix": end_unix.round() as i64,
+                    "clock_source": clock.resolve(nt.end_ds, nt.captured_unix).source.label(),
+                    "start_ds": nt.start_ds, // exact bedtime key
+                    "end_ds": nt.end_ds,
+                    // Android's interim schema likewise preserves bedtime_start/end_original
+                    // beside detector-adjusted bounds. Keep both for audits and future models.
+                    "raw_start_ds": nt.raw_start_ds,
+                    "raw_end_ds": nt.raw_end_ds,
+                    "bedtime_adjusted": nt.start_ds != nt.raw_start_ds || nt.end_ds != nt.raw_end_ds,
+                    "bedtime_manual": nt.manual_bedtime,
+                    "raw_start": hm(raw_start_unix, tz),
+                    "raw_end": hm(raw_end_unix, tz),
+                    "start": hm(start_unix, tz),
+                    "end": hm(end_unix, tz),
+                    "in_bed_h": ((nt.end_ds - nt.start_ds) as f64 / 10.0 / 3600.0 * 10.0).round() / 10.0,
+                    "hrv_ms": night_hrv,
+                    "rhr": night_rhr,
+                    "skin_temp": nightly_skin_temp(&nt.temp).map(|x| (x * 10.0).round() / 10.0),
+                    "spo2_mean": mean(&nt.spo2).map(|x| x.round()),
+                    "deep_pct": deep_pct_val,
+                    "light_pct": light_pct_val,
+                    "rem_pct": rem_pct_val,
+                    "wake_pct": wake_pct_val,
+                    "efficiency": hyp.map(|h| h["efficiency_pct"].clone()),
+                    "stages": stage_cells,
+                    "staging_source": staging_source,
+                    "staging_coverage_pct": coverage_pct,
+                    "staging_complete": complete_staging,
+                    "captured_unix": nt.captured_unix,
+                    // full-resolution hypnogram + aligned raw signals for the detail page's
+                    // stacked polysomnograph (empty arrays stay out of the way when absent).
+                    "stages_full": (!full_stages.is_empty()).then_some(full_stages),
+                    "series": {
+                        "hr": series(&nt.hr, 0),
+                        "hrv": series(&nt.rmssd, 0),
+                        "temp": series(&nt.temp, 2),
+                        "temp_span": temp_span,
+                        "spo2": series(&nt.spo2, 0),
+                        "motion": nt.motion,
+                        "motion_time": nt.motion_t.iter().map(|(ds, _)|
+                            ((*ds - nt.start_ds) as f64 / span_ds).clamp(0.0, 1.0)).collect::<Vec<_>>(),
+                    },
+                    // the same lanes as time-true [unix_s, value] points (gaps stay gaps), for
+                    // charts that share a time axis; `series` above keeps its iOS contract
+                    "series_t": {
+                        "hr": timed(&nt.hr_t, 0),
+                        "hrv": timed(&nt.hrv_t, 0),
+                        "temp": timed(&nt.temp_t, 2),
+                        "spo2": timed(&nt.spo2_t, 0),
+                        "motion": timed(&nt.motion_t, 0),
+                    },
+                    "metrics": metrics,
+                    // mean HR/HRV per sleep stage (deep/light/rem) — deep-sleep HRV is the
+                    // recovery-relevant number; null when there's no hypnogram.
+                    "autonomic": autonomic,
+                    // A score whose every threshold traces to a paper rather than to a fit
+                    // against Oura's own number. See `sleep_score`.
+                    "sleep_score": if complete_staging { sleep_score::score_night(sleep_score::NightInput {
+                        asleep_min: (asleep_s > 0).then(|| asleep_s as f64 / 60.0),
+                        efficiency_pct: hyp.and_then(|h| h["efficiency_pct"].as_f64()),
+                        onset_latency_min: metrics["sol_min"].as_f64(),
+                        waso_min: metrics["waso_min"].as_f64(),
+                        long_awakenings: metrics["long_awakenings"].as_f64(),
+                        deep_pct: deep_pct_val.as_f64(),
+                        rem_pct: rem_pct_val.as_f64(),
+                        rhr: night_rhr,
+                        rhr_baseline,
+                        hrv_ms: night_hrv,
+                        hrv_baseline,
+                        age: demo.age,
+                    }) } else { Value::Null },
+                    "breath_rate": night_breath.map(|b| (b * 10.0).round() / 10.0),
+                });
+                night_json["stages_5min"] = json!(stages_5min);
+                night_json["stages_t0_unix"] = json!(stages_t0_unix);
+                night_json["staging_confidence_pct"] = hyp.map_or(Value::Null, |h| h["confidence_pct"].clone());
+                night_json["staging_reference"] = hyp.map_or(Value::Null, |h| h["reference"].clone());
+                if is_main_sleep {
+                    // The longest sleep of a morning speaks for the day, as it does in both clients.
+                    let wake_day = (end_unix as i64 + offset_seconds(tz)).div_euclid(86_400);
+                    let in_bed_s = (nt.end_ds - nt.start_ds) as f64 / 10.0;
+                    let entry = mornings.entry(wake_day).or_default();
+                    if in_bed_s > entry.in_bed_s {
+                        *entry = readiness::Morning {
+                            in_bed_s,
+                            sleep_score: night_json["sleep_score"]["score"].as_f64(),
+                            hrv_ms: raw_mean_hrv,
+                            lowest_hr: raw_lowest_hr,
+                            skin_temp: nightly_skin_temp(&nt.temp),
+                        };
+                    }
+                    if let Some(lowest) = raw_lowest_hr {
+                        prior_main_rhr.push((end_unix, lowest));
+                    }
+                    if let Some(hrv_mean) = raw_mean_hrv {
+                        prior_main_hrv.push((end_unix, hrv_mean));
+                    }
+                }
+                nights_json.push(night_json);
+                if let Some(day) = wake_ymd.clone() {
+                    nightly_biomarkers.push((
+                        day,
+                        symptoms::NightBiomarkers {
+                            skin_temp: nightly_skin_temp(&nt.temp),
+                            lowest_hr: night_rhr,
+                            hrv_ms: night_hrv,
+                            breath_rate: night_breath,
+                        },
+                    ));
+                }
             }
-            if let Some(lowest) = raw_lowest_hr {
-                prior_main_rhr.push((end_unix, lowest));
+            TimelineNight::Cloud(idx) => {
+                let cs = &cloud_history.sleeps[idx];
+                let start_unix = cs.bedtime_start_unix;
+                let end_unix = cs.bedtime_end_unix;
+                let in_bed_s = (end_unix - start_unix).max(60.0);
+                let wake_ymd = ymd_label(end_unix, tz);
+
+                let (full_stages, stages_5min) = if let Some(ref s30) = cs.stages_30sec {
+                    let s5 = cs
+                        .stages_5min
+                        .clone()
+                        .unwrap_or_else(|| aggregate_30s_to_5min(s30));
+                    (s30.clone(), Some(s5))
+                } else if let Some(ref s5) = cs.stages_5min {
+                    (s5.clone(), Some(s5.clone()))
+                } else {
+                    (Vec::new(), None)
+                };
+
+                let complete_staging =
+                    !full_stages.is_empty() && full_stages.iter().all(|c| (1..=4).contains(c));
+                let stage_cells = (!full_stages.is_empty()).then(|| downsample_codes(&full_stages, 120));
+
+                let (deep_pct_val, light_pct_val, rem_pct_val, wake_pct_val) = if complete_staging {
+                    let n = full_stages.len() as f64;
+                    let pct_of = |code: i64| -> Value {
+                        let c = full_stages.iter().filter(|&&x| x == code).count();
+                        json!(((c as f64 / n) * 100.0).round() as i64)
+                    };
+                    (pct_of(1), pct_of(2), pct_of(3), pct_of(4))
+                } else {
+                    let denom = cs
+                        .time_in_bed_s
+                        .filter(|&d| d > 0)
+                        .map(|d| d as f64)
+                        .or_else(|| {
+                            let s = cs.deep_sleep_s.unwrap_or(0)
+                                + cs.light_sleep_s.unwrap_or(0)
+                                + cs.rem_sleep_s.unwrap_or(0)
+                                + cs.awake_s.unwrap_or(0);
+                            (s > 0).then_some(s as f64)
+                        })
+                        .unwrap_or(in_bed_s);
+                    let pct = |secs: Option<i64>| -> Value {
+                        secs.filter(|&v| v >= 0 && denom > 0.0)
+                            .map(|v| json!(((v as f64 / denom) * 100.0).round() as i64))
+                            .unwrap_or(Value::Null)
+                    };
+                    (
+                        pct(cs.deep_sleep_s),
+                        pct(cs.light_sleep_s),
+                        pct(cs.rem_sleep_s),
+                        pct(cs.awake_s),
+                    )
+                };
+
+                let (metrics, asleep_s) = if complete_staging {
+                    sleep_metrics(&full_stages, in_bed_s)
+                } else if let Some(tot) = cs.total_sleep_s.filter(|&t| t > 0) {
+                    let round1 = |x: f64| (x * 10.0).round() / 10.0;
+                    let m = json!({
+                        "asleep_min": round1(tot as f64 / 60.0),
+                        "sol_min": cs.latency_s.map(|v| round1(v as f64 / 60.0)),
+                        "rem_latency_min": Value::Null,
+                        "waso_min": cs.awake_s.map(|v| round1(v as f64 / 60.0)),
+                        "awakenings": Value::Null,
+                        "long_awakenings": Value::Null,
+                        "cycles": Value::Null,
+                        "frag_index": Value::Null,
+                        "deep_first_half_pct": Value::Null,
+                        "rem_first_half_pct": Value::Null,
+                    });
+                    (m, tot as i32)
+                } else {
+                    (Value::Null, 0)
+                };
+
+                let efficiency_pct = cs.efficiency.map(|e| e as f64).or_else(|| {
+                    (asleep_s > 0 && in_bed_s > 0.0)
+                        .then(|| ((asleep_s as f64 / in_bed_s) * 100.0).round())
+                });
+
+                let span_ds = ((end_unix - start_unix).max(1.0) * 10.0).round() as i64;
+                let hr_ds: Vec<(i64, f64)> = cs
+                    .hr_series
+                    .iter()
+                    .map(|&(t, v)| (((t - start_unix) * 10.0).round() as i64, v))
+                    .collect();
+                let hrv_ds: Vec<(i64, f64)> = cs
+                    .hrv_series
+                    .iter()
+                    .map(|&(t, v)| (((t - start_unix) * 10.0).round() as i64, v))
+                    .collect();
+                let autonomic = if complete_staging && (!hr_ds.is_empty() || !hrv_ds.is_empty()) {
+                    autonomic_by_stage(&hrv_ds, &hr_ds, &full_stages, 0, span_ds)
+                } else {
+                    Value::Null
+                };
+
+                let hr_vals: Vec<f64> = cs.hr_series.iter().map(|&(_, v)| v).collect();
+                let hrv_vals: Vec<f64> = cs.hrv_series.iter().map(|&(_, v)| v).collect();
+                let hr_t_json: Vec<[f64; 2]> = timed_series(&hr_ds, 0, span_ds, SERIES_MAX, 0, |ds| {
+                    start_unix + ds as f64 / 10.0
+                });
+                let hrv_t_json: Vec<[f64; 2]> = timed_series(&hrv_ds, 0, span_ds, SERIES_MAX, 0, |ds| {
+                    start_unix + ds as f64 / 10.0
+                });
+
+                if asleep_s > 0 {
+                    let wake_day = (end_unix as i64 + offset_seconds(tz)).div_euclid(86_400);
+                    *asleep_by_day.entry(wake_day).or_default() += asleep_s;
+                } else if !complete_staging {
+                    incomplete_sleep_days
+                        .insert((end_unix as i64 + offset_seconds(tz)).div_euclid(86_400));
+                }
+
+                let raw_lowest_hr = cs.lowest_hr;
+                let raw_mean_hrv = cs.average_hrv;
+                let night_rhr = raw_lowest_hr.map(|x| x.round());
+                let night_hrv = raw_mean_hrv.map(|x| x.round());
+                let night_breath = cs.average_breath;
+                hrv_by_night.push(raw_mean_hrv);
+                rhr_by_night.push(raw_lowest_hr);
+
+                let is_main_sleep = in_bed_s >= (sleep_score::MIN_BASELINE_SLEEP_DS as f64 / 10.0)
+                    && cs.sleep_type != "late_nap"
+                    && cs.sleep_type != "rest";
+                let rhr_baseline = if is_main_sleep {
+                    let priors: Vec<f64> = prior_main_rhr
+                        .iter()
+                        .filter(|&&(prev_end, _)| prev_end <= start_unix)
+                        .map(|&(_, v)| v)
+                        .collect();
+                    sleep_score::causal_baseline(&priors)
+                } else {
+                    None
+                };
+                let hrv_baseline = if is_main_sleep {
+                    let priors: Vec<f64> = prior_main_hrv
+                        .iter()
+                        .filter(|&&(prev_end, _)| prev_end <= start_unix)
+                        .map(|&(_, v)| v)
+                        .collect();
+                    sleep_score::causal_baseline(&priors)
+                } else {
+                    None
+                };
+
+                let spo2_mean = cloud_history
+                    .spo2
+                    .get(&wake_ymd)
+                    .or_else(|| cloud_history.spo2.get(&cs.day))
+                    .and_then(|s| s.spo2_avg)
+                    .map(|v| v.round());
+                let temp_deviation_c = cs.temp_deviation_c.or_else(|| {
+                    cloud_history
+                        .readiness
+                        .get(&wake_ymd)
+                        .or_else(|| cloud_history.readiness.get(&cs.day))
+                        .and_then(|r| r.temperature_deviation)
+                });
+
+                let computed_score = if asleep_s > 0 {
+                    sleep_score::score_night(sleep_score::NightInput {
+                        asleep_min: Some(asleep_s as f64 / 60.0),
+                        efficiency_pct,
+                        onset_latency_min: metrics["sol_min"].as_f64(),
+                        waso_min: metrics["waso_min"].as_f64(),
+                        long_awakenings: metrics["long_awakenings"].as_f64(),
+                        deep_pct: deep_pct_val.as_f64(),
+                        rem_pct: rem_pct_val.as_f64(),
+                        rhr: night_rhr,
+                        rhr_baseline,
+                        hrv_ms: night_hrv,
+                        hrv_baseline,
+                        age: demo.age,
+                    })
+                } else {
+                    Value::Null
+                };
+
+                let mut night_json = json!({
+                    "source": "oura_cloud",
+                    "date": date_label(start_unix, tz),
+                    "ymd": ymd_label(start_unix, tz),
+                    "wake_ymd": wake_ymd,
+                    "start_unix": start_unix.round() as i64,
+                    "end_unix": end_unix.round() as i64,
+                    "clock_source": "oura_cloud",
+                    "start_ds": Value::Null,
+                    "end_ds": Value::Null,
+                    "raw_start_ds": Value::Null,
+                    "raw_end_ds": Value::Null,
+                    "bedtime_adjusted": false,
+                    "bedtime_manual": false,
+                    "raw_start": hm(start_unix, tz),
+                    "raw_end": hm(end_unix, tz),
+                    "start": hm(start_unix, tz),
+                    "end": hm(end_unix, tz),
+                    "in_bed_h": (in_bed_s / 3600.0 * 10.0).round() / 10.0,
+                    "hrv_ms": night_hrv,
+                    "rhr": night_rhr,
+                    // Oura Cloud exports temperature deviation (delta °C), not absolute skin
+                    // temperature; keep `skin_temp` null so absolute skin-temp baselines stay honest.
+                    "skin_temp": Value::Null,
+                    "spo2_mean": spo2_mean,
+                    "deep_pct": deep_pct_val,
+                    "light_pct": light_pct_val,
+                    "rem_pct": rem_pct_val,
+                    "wake_pct": wake_pct_val,
+                    "efficiency": efficiency_pct,
+                    "stages": stage_cells,
+                    "staging_source": complete_staging.then_some("oura_cloud"),
+                    "staging_coverage_pct": complete_staging.then_some(100.0),
+                    "staging_complete": complete_staging,
+                    "captured_unix": end_unix.round() as i64,
+                    "stages_full": (!full_stages.is_empty()).then_some(full_stages),
+                });
+                night_json["temp_deviation_c"] = json!(temp_deviation_c.map(|x| (x * 100.0).round() / 100.0));
+                night_json["series"] = json!({
+                    "hr": series(&hr_vals, 0),
+                    "hrv": series(&hrv_vals, 0),
+                    "temp": Vec::<f64>::new(),
+                    "temp_span": Value::Null,
+                    "spo2": Vec::<f64>::new(),
+                    "motion": Vec::<f64>::new(),
+                    "motion_time": Vec::<f64>::new(),
+                });
+                night_json["series_t"] = json!({
+                    "hr": hr_t_json,
+                    "hrv": hrv_t_json,
+                    "temp": Vec::<[f64; 2]>::new(),
+                    "spo2": Vec::<[f64; 2]>::new(),
+                    "motion": Vec::<[f64; 2]>::new(),
+                });
+                night_json["metrics"] = metrics;
+                night_json["autonomic"] = autonomic;
+                night_json["sleep_score"] = computed_score;
+                night_json["breath_rate"] = json!(night_breath.map(|b| (b * 10.0).round() / 10.0));
+                night_json["stages_5min"] = json!(stages_5min);
+                night_json["stages_t0_unix"] = json!(stages_5min.as_ref().map(|_| start_unix));
+                night_json["staging_confidence_pct"] = Value::Null;
+                night_json["staging_reference"] = Value::Null;
+
+                if is_main_sleep {
+                    let wake_day = (end_unix as i64 + offset_seconds(tz)).div_euclid(86_400);
+                    let entry = mornings.entry(wake_day).or_default();
+                    if in_bed_s > entry.in_bed_s {
+                        *entry = readiness::Morning {
+                            in_bed_s,
+                            sleep_score: night_json["sleep_score"]["score"].as_f64(),
+                            hrv_ms: raw_mean_hrv,
+                            lowest_hr: raw_lowest_hr,
+                            skin_temp: None,
+                        };
+                    }
+                    if let Some(lowest) = raw_lowest_hr {
+                        prior_main_rhr.push((end_unix, lowest));
+                    }
+                    if let Some(hrv_mean) = raw_mean_hrv {
+                        prior_main_hrv.push((end_unix, hrv_mean));
+                    }
+                }
+                nights_json.push(night_json);
+                nightly_biomarkers.push((
+                    wake_ymd,
+                    symptoms::NightBiomarkers {
+                        skin_temp: None,
+                        lowest_hr: night_rhr,
+                        hrv_ms: night_hrv,
+                        breath_rate: night_breath,
+                    },
+                ));
             }
-            if let Some(hrv_mean) = raw_mean_hrv {
-                prior_main_hrv.push((end_unix, hrv_mean));
-            }
-        }
-        nights_json.push(night_json);
-        if let Some(day) = wake_ymd.clone() {
-            nightly_biomarkers.push((
-                day,
-                symptoms::NightBiomarkers {
-                    skin_temp: nightly_skin_temp(&nt.temp),
-                    lowest_hr: night_rhr,
-                    hrv_ms: night_hrv,
-                    breath_rate: night_breath,
-                },
-            ));
         }
     }
     nights_json.reverse();
@@ -2746,7 +3093,7 @@ pub fn build_summary(
         }
     }
 
-    let activity_daily: Value = daily
+    let mut activity_daily_map: serde_json::Map<String, Value> = daily
         .iter()
         .map(|(k, (act, steps))| {
             let steps_r = (steps / 100.0).round() * 100.0;
@@ -2759,12 +3106,12 @@ pub fn build_summary(
                     "total_kcal": (bmr_kcal_day + act).round(),
                     "steps": steps_r,
                     "distance_m": distance_m,
+                    "source": "ring",
                 }),
             )
         })
-        .collect::<serde_json::Map<_, _>>()
-        .into();
-    let activity_profile: Value = prof_sum
+        .collect();
+    let mut activity_profile_map: serde_json::Map<String, Value> = prof_sum
         .iter()
         .map(|(k, sums)| {
             let cnt = &prof_cnt[k];
@@ -2781,8 +3128,74 @@ pub fn build_summary(
                 .collect();
             (k.clone(), json!(arr))
         })
-        .collect::<serde_json::Map<_, _>>()
-        .into();
+        .collect();
+
+    // Backfill non-overlapping days from imported Oura Cloud activity history.
+    // Real BLE ring activity always wins on overlapping dates.
+    for (day, ca) in &cloud_history.activities {
+        if daily.contains_key(day) {
+            continue;
+        }
+        let steps_f = ca.steps.unwrap_or(0).max(0) as f64;
+        let act_kcal = ca.active_calories.unwrap_or(0.0).max(0.0);
+        let tot_kcal = ca
+            .total_calories
+            .unwrap_or(bmr_kcal_day + act_kcal)
+            .max(act_kcal);
+        let distance_m = ca
+            .equivalent_walking_distance
+            .map(|d| d.round())
+            .unwrap_or_else(|| {
+                oura_analysis::ported::metabolic::steps_to_meters(steps_f.round() as u32) as f64
+            });
+        activity_daily_map.insert(
+            day.clone(),
+            json!({
+                "active_kcal": act_kcal.round(),
+                "total_kcal": tot_kcal.round(),
+                "steps": steps_f.round(),
+                "distance_m": distance_m,
+                "source": "oura_cloud",
+            }),
+        );
+        if let Some(ref prof) = ca.met_profile_96 {
+            if !activity_profile_map.contains_key(day) {
+                activity_profile_map.insert(day.clone(), json!(prof));
+            }
+        }
+        if let Some((y, mo, dd)) = cloud_import::parse_ymd(day) {
+            let day_idx = days_from_civil(y, mo, dd);
+            if !movement.contains_key(&day_idx) {
+                let worn_s = ca.high_activity_s.unwrap_or(0)
+                    + ca.medium_activity_s.unwrap_or(0)
+                    + ca.low_activity_s.unwrap_or(0)
+                    + ca.sedentary_s.unwrap_or(0)
+                    + ca.resting_s.unwrap_or(0);
+                let worn_min = if worn_s > 0 {
+                    (worn_s / 60).clamp(0, 1440) as u32
+                } else if let Some(nw) = ca.non_wear_s {
+                    (1440 - (nw / 60)).clamp(0, 1440) as u32
+                } else if steps_f > 0.0 || act_kcal > 0.0 {
+                    720
+                } else {
+                    0
+                };
+                let active_min = (ca.medium_activity_s.unwrap_or(0) as f64 / 60.0)
+                    + 2.0 * (ca.high_activity_s.unwrap_or(0) as f64 / 60.0);
+                movement.insert(
+                    day_idx,
+                    readiness::Movement {
+                        worn_min,
+                        active_kcal: act_kcal,
+                        steps: steps_f,
+                        active_min,
+                    },
+                );
+            }
+        }
+    }
+    let activity_daily: Value = activity_daily_map.into();
+    let activity_profile: Value = activity_profile_map.into();
 
     let readiness = readiness::days(&readiness::Inputs {
         mornings: &mornings,
@@ -2811,11 +3224,10 @@ pub fn build_summary(
         debt_min: &|day| sleep_debt_on(&asleep_by_day, day),
     });
 
-    let hrv_by_night: Vec<Option<f64>> = nights.iter().map(|n| mean(&n.rmssd)).collect();
-    let rhr_by_night: Vec<Option<f64>> = nights
-        .iter()
-        .map(|n| n.hr.iter().cloned().reduce(f64::min))
-        .collect();
+    if latest_hr.is_none() {
+        latest_hr = cloud_history.latest_hr;
+    }
+
     let hrv_stat = vital_stat(&hrv_by_night);
     let rhr_stat = vital_stat(&rhr_by_night);
     let trend = |stat: &VitalStat| -> Value {
@@ -2958,7 +3370,7 @@ pub fn build_summary(
         }
     }
 
-    let dev = store.device_info().ok().flatten();
+    let dev = store.as_ref().and_then(|s| s.device_info().ok().flatten());
     let last_sync = dev.as_ref().map(|d| d.6).filter(|&t| t > 0);
     let synced_unix = last_sync.map(|t| t as f64);
 
@@ -2982,7 +3394,9 @@ pub fn build_summary(
         "total_events": raw_events_total,
         "raw_events": raw_events_total,
         "decoded_events": decoded_events_total,
-        "nights": nights.len(),
+        "nights": nights_json.len(),
+        "ring_nights": nights.len(),
+        "cloud_nights": cloud_nights_used,
         "battery_pct": battery.map(|b| b.0),
         "battery_v": battery.map(|b| (b.1 as f64 / 1000.0 * 100.0).round() / 100.0),
         "battery_recorded": battery.and_then(|b| b.2).map(|u| date_label(u, tz)),
@@ -3082,6 +3496,7 @@ pub fn build_summary(
         "digest": digest,
         "clock": clock_diag,
         "device": device,
+        "cloud_import": cloud_status,
         "profile": demo.to_json(),
         "nights": nights_json,
         "sleep_debt": sleep_debt,
@@ -4339,6 +4754,273 @@ mod tests {
             .find(|i| i["name"] == "Stress / resilience")
             .unwrap();
         assert_eq!(insight["status"], "live", "{insight}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cloud_only_import_builds_full_summary_and_hourly_hr_without_oura_db() {
+        let dir = std::env::temp_dir().join(format!(
+            "oura_cloud_only_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("oura.db"); // intentionally absent!
+
+        let stages_5m = format!(
+            "{}{}{}{}",
+            "4".repeat(4),
+            "1".repeat(20),
+            "2".repeat(52),
+            "3".repeat(20)
+        );
+        let mut sleeps = Vec::new();
+        let mut activities = Vec::new();
+        let mut hrs = Vec::new();
+        let base_day_unix = days_from_civil(2026, 2, 1) * 86_400;
+        for d in 0..8i64 {
+            let wake_unix = base_day_unix + d * 86_400 + 7 * 3600;
+            let bed_unix = wake_unix - 8 * 3600;
+            let (y, mo, dd) = civil(days_from_civil(2026, 2, 1) + d);
+            let ymd = format!("{y:04}-{mo:02}-{dd:02}");
+            sleeps.push(json!({
+                "id": format!("cloud-{ymd}"),
+                "day": ymd,
+                "type": "long_sleep",
+                "bedtime_start": bed_unix * 1000,
+                "bedtime_end": wake_unix * 1000,
+                "time_in_bed": 28800,
+                "total_sleep_duration": 27600,
+                "average_hrv": 60.0 + d as f64,
+                "lowest_heart_rate": 50.0,
+                "average_breath": 14.5,
+                "sleep_phase_5_min": stages_5m,
+                "heart_rate": { "interval": 300, "items": [56, 52, 50, 51, 53], "timestamp": bed_unix },
+                "hrv": { "interval": 300, "items": [55, 62, 68, 64, 58], "timestamp": bed_unix },
+            }));
+            activities.push(json!({
+                "day": ymd,
+                "steps": 9000 + d * 100,
+                "active_calories": 450.0,
+                "total_calories": 2250.0,
+                "equivalent_walking_distance": 7100.0,
+                "high_activity_time": 1200,
+                "medium_activity_time": 2400,
+                "low_activity_time": 10800,
+                "sedentary_time": 30000,
+                "resting_time": 28800,
+                "met": { "interval": 60, "items": vec![2.5; 60], "timestamp": format!("{ymd}T08:00:00Z") }
+            }));
+            hrs.push(json!({ "timestamp": wake_unix + 3600, "bpm": 66.0, "source": "awake" }));
+        }
+        let payload = json!({
+            "sleep": sleeps,
+            "daily_activity": activities,
+            "heartrate": hrs,
+        })
+        .to_string();
+        let rep =
+            cloud_import::import_oura_cloud_bytes(&db, "history.json", payload.as_bytes()).unwrap();
+        assert_eq!(rep.sleep_sessions, 8);
+
+        let summary = build_summary(&db, 0.0, &NoModelRunner).unwrap();
+        assert_eq!(summary["cloud_import"]["has_data"], true);
+        assert_eq!(summary["device"]["nights"], 8);
+        assert_eq!(summary["device"]["cloud_nights"], 8);
+        assert_eq!(summary["device"]["ring_nights"], 0);
+        let nights = summary["nights"].as_array().unwrap();
+        assert_eq!(nights.len(), 8);
+        assert_eq!(nights[0]["source"], "oura_cloud");
+        assert_eq!(nights[0]["staging_source"], "oura_cloud");
+        assert!(nights[0]["skin_temp"].is_null());
+        assert!(nights[0]["sleep_score"]["score"].as_f64().is_some());
+        assert_eq!(summary["vitals"]["hrv"]["series"].as_array().unwrap().len(), 8);
+        assert!(summary["vitals"]["hrv"]["baseline"].as_f64().is_some());
+        assert_eq!(
+            summary["activity_daily"]["2026-02-01"]["source"],
+            "oura_cloud"
+        );
+        assert_eq!(
+            summary["activity_profile"]["2026-02-01"]
+                .as_array()
+                .unwrap()
+                .len(),
+            96
+        );
+        assert!(!summary["readiness"].as_array().unwrap().is_empty());
+
+        let hr_out = hourly_hr::hourly_hr(&db, 0.0, 0).unwrap();
+        assert_eq!(hr_out["hours"].as_array().unwrap().len(), 8);
+        assert_eq!(hr_out["latest"]["bpm"], 66.0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ring_data_overrides_cloud_on_overlap_while_cloud_warms_up_baselines() {
+        let dir = std::env::temp_dir().join(format!(
+            "oura_cloud_precedence_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("oura.db");
+
+        // Import 7 cloud nights: 2026-03-01 .. 2026-03-07 (2026-03-07 overlaps with BLE ring!)
+        let stages_5m = format!(
+            "{}{}{}{}",
+            "4".repeat(4),
+            "1".repeat(20),
+            "2".repeat(52),
+            "3".repeat(20)
+        );
+        let mut sleeps = Vec::new();
+        let mut activities = Vec::new();
+        let mut hrs = Vec::new();
+        let day1 = days_from_civil(2026, 3, 1) * 86_400;
+        for d in 0..7i64 {
+            let wake_unix = day1 + d * 86_400 + 7 * 3600;
+            let bed_unix = wake_unix - 8 * 3600;
+            let (y, mo, dd) = civil(days_from_civil(2026, 3, 1) + d);
+            let ymd = format!("{y:04}-{mo:02}-{dd:02}");
+            sleeps.push(json!({
+                "id": format!("c-{ymd}"),
+                "day": ymd,
+                "type": "long_sleep",
+                "bedtime_start": bed_unix * 1000,
+                "bedtime_end": wake_unix * 1000,
+                "time_in_bed": 28800,
+                "total_sleep_duration": 27600,
+                "average_hrv": 55.0,
+                "lowest_heart_rate": 52.0,
+                "sleep_phase_5_min": stages_5m,
+            }));
+            activities.push(json!({
+                "day": ymd,
+                "steps": 4000,
+                "active_calories": 200.0,
+            }));
+            hrs.push(json!({ "timestamp": wake_unix + 3600, "bpm": 99.0, "source": "awake" }));
+        }
+        let payload = json!({
+            "sleep": sleeps,
+            "daily_activity": activities,
+            "heartrate": hrs,
+        })
+        .to_string();
+        cloud_import::import_oura_cloud_bytes(&db, "cloud.json", payload.as_bytes()).unwrap();
+
+        // Now create a real BLE ring DB with 1 night waking on 2026-03-07, activity on 2026-03-07,
+        // and green HR beats in the overlapping 08:00 hour on 2026-03-07.
+        let store = Store::open(&db).unwrap();
+        drop(store);
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let day7_wake_unix = day1 + 6 * 86_400 + 7 * 3600;
+        let day7_bed_unix = day7_wake_unix - 8 * 3600;
+        let anchor_ds = 1_000_000i64;
+        let ds_of = |unix_s: i64| anchor_ds + (unix_s - day7_bed_unix) * 10;
+        let mut seq = 0_i64;
+        let mut add = |tag: u8, name: &str, ds: i64, decoded: Value| {
+            seq += 1;
+            conn.execute(
+                "INSERT INTO events (serial, tag, name, ring_timestamp, body, decoded_json, captured_unix)
+                 VALUES ('S1', ?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![
+                    tag as i64,
+                    name,
+                    ds,
+                    seq.to_le_bytes().to_vec(),
+                    decoded.to_string(),
+                    day7_wake_unix + 7200
+                ],
+            )
+            .unwrap();
+        };
+        add(
+            0x42,
+            "time_sync",
+            anchor_ds,
+            json!({ "unix_time": day7_bed_unix }),
+        );
+        add(
+            0x76,
+            "bedtime_period",
+            ds_of(day7_wake_unix),
+            json!({
+                "bedtime_start_ds": ds_of(day7_bed_unix),
+                "bedtime_end_ds": ds_of(day7_wake_unix),
+            }),
+        );
+        // Ring HRV/HR distinct from cloud (HRV=78 vs cloud 55, RHR=45 vs cloud 52)
+        add(
+            0x5d,
+            "hrv_event",
+            ds_of(day7_bed_unix + 4 * 3600),
+            json!({ "hr_bpm": [45, 48, 50], "rmssd_ms": [78, 78, 78], "interval_min": 5 }),
+        );
+        // Ring activity on 2026-03-07
+        add(
+            0x50,
+            "activity_information",
+            ds_of(day7_wake_unix + 3600),
+            json!({ "met": vec![4.0f64; 60] }),
+        );
+        // Ring green HR at 08:00 (distinct from cloud 99 bpm)
+        add(
+            0x80,
+            "green_ibi_quality_event",
+            ds_of(day7_wake_unix + 3600),
+            json!({ "hr_bpm": [62.0, 63.0, 64.0] }),
+        );
+        drop(conn);
+
+        let summary = build_summary(&db, 0.0, &NoModelRunner).unwrap();
+        assert_eq!(summary["device"]["ring_nights"], 1);
+        assert_eq!(summary["device"]["cloud_nights"], 6); // 2026-03-07 deduplicated!
+        assert_eq!(summary["device"]["nights"], 7);
+
+        let nights = summary["nights"].as_array().unwrap();
+        // Newest night is 2026-03-07 from the ring, NOT cloud!
+        assert_eq!(nights[0]["wake_ymd"], "2026-03-07");
+        assert_eq!(nights[0]["source"], "ring");
+        assert_eq!(nights[0]["hrv_ms"], 78.0);
+        assert_eq!(nights[0]["rhr"], 45.0);
+        // Older night is 2026-03-06 from cloud
+        assert_eq!(nights[1]["wake_ymd"], "2026-03-06");
+        assert_eq!(nights[1]["source"], "oura_cloud");
+        // Cloud history warmed up vitals baseline for the single ring night!
+        assert_eq!(summary["vitals"]["hrv"]["latest"], 78.0);
+        assert!(summary["vitals"]["hrv"]["baseline"].as_f64().is_some());
+        assert_eq!(summary["vitals"]["rhr"]["latest"], 45.0);
+        assert!(summary["vitals"]["rhr"]["baseline"].as_f64().is_some());
+        // Activity on 2026-03-07 comes from ring, 2026-03-06 from cloud
+        assert_eq!(summary["activity_daily"]["2026-03-07"]["source"], "ring");
+        assert_eq!(
+            summary["activity_daily"]["2026-03-06"]["source"],
+            "oura_cloud"
+        );
+
+        // Hourly HR: 2026-03-07 08:00 uses ring (62-64 bpm, not cloud 99 bpm);
+        // 2026-03-06 08:00 uses cloud (99 bpm).
+        let hr_out = hourly_hr::hourly_hr(&db, 0.0, 0).unwrap();
+        let hours = hr_out["hours"].as_array().unwrap();
+        let h7 = hours
+            .iter()
+            .find(|h| h["ymd"] == "2026-03-07" && h["hour"] == 8)
+            .unwrap();
+        assert!((h7["median"].as_f64().unwrap() - 63.0).abs() <= 1.0);
+        let h6 = hours
+            .iter()
+            .find(|h| h["ymd"] == "2026-03-06" && h["hour"] == 8)
+            .unwrap();
+        assert_eq!(h6["median"], 99.0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

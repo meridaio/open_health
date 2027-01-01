@@ -410,7 +410,7 @@ impl RingClock {
                     .iter()
                     .map(|e| e.fallback_anchor_unix)
                     .max()
-                    .expect("events is non-empty")
+                    .unwrap_or(0)
             })
     }
 

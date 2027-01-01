@@ -140,9 +140,11 @@ enum Sleep {
                               hrDeep: h[1], hrLight: h[2], hrRem: h[3])
     }
 
-    /// Hypnograms from Oura's own staging (NSSA or the ring).
+    /// Hypnograms from Oura's own staging (NSSA, the ring, or Oura Cloud import).
     /// Mirrors `oura-summary::is_oura_staging`.
-    static func isOuraStaging(_ source: String?) -> Bool { source == "nssa" || source == "ring" }
+    static func isOuraStaging(_ source: String?) -> Bool {
+        source == "nssa" || source == "ring" || source == "oura_cloud"
+    }
 
     /// Hypnograms shown verbatim without extra smoothing: Oura's own staging and
     /// our own stager (`open_sleep`), which already sees the whole night at once.
@@ -1030,23 +1032,28 @@ struct SleepReport: View {
 
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .top, spacing: 12) {
-                    Button {
-                        bedtimeDate = Self.dateFromHM(n.start)
-                        wakeupDate = Self.dateFromHM(n.end)
-                        editingBedtime.toggle()
-                    } label: {
+                    if n.canEditBedtime {
+                        Button {
+                            bedtimeDate = Self.dateFromHM(n.start)
+                            wakeupDate = Self.dateFromHM(n.end)
+                            editingBedtime.toggle()
+                        } label: {
+                            Readout(value: "\(n.start ?? "–") to \(n.end ?? "–")",
+                                    caption: n.isBedtimeManual ? "Edited, tap to change" : "Tap to adjust")
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Adjust bedtime and wake-up time")
+                    } else {
                         Readout(value: "\(n.start ?? "–") to \(n.end ?? "–")",
-                                caption: n.isBedtimeManual ? "Edited, tap to change" : "Tap to adjust")
+                                caption: n.isCloudImported ? "Oura Cloud" : "Bedtime")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Adjust bedtime and wake-up time")
                     Readout(value: n.in_bed_h.map { String(format: "%.1f h", $0) } ?? "–", caption: "in bed")
                         .fixedSize()
                     if let breath = n.breath_rate {
                         Readout(value: String(format: "%.1f", breath), caption: "breaths a min").fixedSize()
                     }
                 }
-                if editingBedtime { bedtimeEditor(n) }
+                if editingBedtime && n.canEditBedtime { bedtimeEditor(n) }
             }
             .obsCard()
 
@@ -1294,11 +1301,18 @@ struct ActivityReport: View {
                 .padding(.horizontal, 8)
         }
 
-        HStack(alignment: .top, spacing: 8) {
-            Readout(value: st?.steps.map { Int($0.rounded()).formatted() } ?? "–", caption: "steps")
-            Readout(value: st.map { "\(Int($0.active_kcal ?? 0))" } ?? "–", caption: "active kcal")
-            Readout(value: st.map { Int($0.total_kcal ?? 0).formatted() } ?? "–", caption: "total kcal")
-            if let d = st?.distance_m { Readout(value: String(format: "%.1f", units.distance(d)), caption: units.isMetric ? "kilometers" : "miles") }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                Readout(value: st?.steps.map { Int($0.rounded()).formatted() } ?? "–", caption: "steps")
+                Readout(value: st.map { "\(Int($0.active_kcal ?? 0))" } ?? "–", caption: "active kcal")
+                Readout(value: st.map { Int($0.total_kcal ?? 0).formatted() } ?? "–", caption: "total kcal")
+                if let d = st?.distance_m { Readout(value: String(format: "%.1f", units.distance(d)), caption: units.isMetric ? "kilometers" : "miles") }
+            }
+            if st?.isCloudImported == true {
+                Label("Imported from Oura Cloud", systemImage: "icloud.and.arrow.down")
+                    .font(Obs.mono(11))
+                    .foregroundStyle(Obs.muted)
+            }
         }
         .obsCard()
 

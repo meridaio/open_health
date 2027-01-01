@@ -176,6 +176,47 @@
     </form>
   </dialog>
 
+  <!-- Oura Cloud historical importer -->
+  <dialog id="cloud-import-dialog" class="dialog cloud-dialog">
+    <div class="cloud-dialog-body">
+      <h3>Import Oura Cloud history</h3>
+      <p class="dialog-sub">Bring your past Oura sleep, HRV, resting HR, readiness, and activity history into Tracen. Everything stays local in <code>oura_cloud_history.db</code>, and live BLE ring syncs always take precedence on overlapping dates.</p>
+
+      <div id="cloud-status-card" class="cloud-status-card" hidden></div>
+
+      <details class="cloud-howto">
+        <summary>How to export your data from Oura</summary>
+        <ol>
+          <li>Sign in at <strong>membership.ouraring.com</strong> → <strong>Export data</strong> → <strong>Request your data</strong>.</li>
+          <li>When Oura emails your download link, download the <code>.zip</code> archive (contains <code>App Data/*.csv</code>).</li>
+          <li>Drop the <code>.zip</code> here (or select an extracted folder, daily Trends <code>.csv</code>, or Oura API v2 <code>.json</code>).</li>
+        </ol>
+      </details>
+
+      <div id="cloud-dropzone" class="cloud-dropzone" tabindex="0" role="button" aria-label="Choose or drop an Oura export file">
+        <input id="cloud-file-input" type="file" accept=".zip,.csv,.json,application/zip,text/csv,application/json" hidden />
+        <p class="cloud-drop-title">Drop your Oura export here, or <span class="cloud-drop-link">choose a file</span></p>
+        <p class="cloud-drop-hint">Supports Membership Hub <code>.zip</code>, <code>sleepmodel.csv</code>, daily Trends <code>.csv</code>, or API v2 <code>.json</code> (up to 128 MB)</p>
+      </div>
+
+      <form id="cloud-path-form" class="cloud-path-form">
+        <label for="cloud-path-input">Or import from a local file or extracted folder path</label>
+        <div class="cloud-path-row">
+          <input id="cloud-path-input" type="text" placeholder="~/Downloads/oura-export.zip or ~/Downloads/App Data" />
+          <button type="submit" id="cloud-path-submit" class="btn-text">Import path</button>
+        </div>
+      </form>
+
+      <p id="cloud-import-msg" class="cloud-msg" role="status" aria-live="polite"></p>
+
+      <div class="dialog-actions cloud-actions">
+        <button type="button" id="cloud-clear-btn" class="btn-text cloud-danger" hidden>Clear imported history</button>
+        <span class="cloud-spacer"></span>
+        <button type="button" id="cloud-close-btn" class="btn-primary">Done</button>
+      </div>
+    </div>
+  </dialog>
+
   <!-- full-page sleep / activity report (shown over the dashboard) -->
   <div id="page" class="page" hidden></div>
 

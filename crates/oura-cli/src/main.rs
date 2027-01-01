@@ -261,6 +261,22 @@ enum Command {
     },
     /// Read the real on-ring MODE/status of the data features (what's actually on).
     FeatureStatus,
+    /// Import historical Oura Cloud exports (Membership Hub ZIP/folder, daily Trends CSV,
+    /// or API v2 JSON) into the local sidecar store (`oura_cloud_history.db`).
+    /// Real BLE ring data always takes precedence on overlapping dates.
+    Import {
+        /// Path to an Oura export `.zip`, extracted folder, `.csv`, or `.json` file.
+        path: Option<PathBuf>,
+        /// Show imported Oura Cloud history status without modifying anything.
+        #[arg(long)]
+        status: bool,
+        /// Remove all imported Oura Cloud history (`oura_cloud_history.db`).
+        #[arg(long)]
+        clear: bool,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
     /// Serve a local web health dashboard (sleep, cardio, SpO2, activity, device)
     /// at http://127.0.0.1:PORT. Rust computes from oura.db; torch models run via
     /// the Python runners. All data stays on this machine.
@@ -539,6 +555,12 @@ async fn main() -> Result<()> {
         Command::Subscribe { feature, mode } => cmd_subscribe(&cli, &key, feature, mode).await,
         Command::FeatureMode { feature, mode } => cmd_feature_mode(&cli, &key, feature, mode).await,
         Command::FeatureStatus => cmd_feature_status(&cli, &key).await,
+        Command::Import {
+            path,
+            status,
+            clear,
+            json,
+        } => cmd_import(&cli.db, path.as_deref(), *status, *clear, *json),
         Command::Dashboard {
             port,
             gui,
@@ -1788,5 +1810,98 @@ fn cmd_research_export(
     }
     println!("{}", serde_json::to_string_pretty(&export.manifest["rows"])?);
     println!("Wrote {}", out.display());
+    Ok(())
+}
+
+fn cmd_import(
+    db: &Path,
+    path: Option<&Path>,
+    status: bool,
+    clear: bool,
+    as_json: bool,
+) -> Result<()> {
+    use oura_summary::cloud_import;
+
+    if clear {
+        let removed = cloud_import::clear_cloud_history(db)?;
+        let st = cloud_import::cloud_import_status(db);
+        if as_json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": true,
+                    "removed": removed,
+                    "status": st,
+                }))?
+            );
+        } else if removed {
+            println!(
+                "Cleared imported Oura Cloud history ({}).",
+                cloud_import::cloud_history_path(db).display()
+            );
+        } else {
+            println!("No imported Oura Cloud history was present.");
+        }
+        return Ok(());
+    }
+
+    if status || path.is_none() {
+        let st = cloud_import::cloud_import_status(db);
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&st)?);
+        } else if st["has_data"].as_bool() == Some(true) {
+            let range = st["date_range"]
+                .as_object()
+                .and_then(|r| Some(format!("{} to {}", r.get("start")?.as_str()?, r.get("end")?.as_str()?)))
+                .unwrap_or_else(|| "unknown".into());
+            println!("Oura Cloud history ({})", cloud_import::cloud_history_path(db).display());
+            println!("  Date range:      {range}");
+            println!("  Sleep sessions:  {}", st["sleep_sessions"]);
+            println!("  Activity days:   {}", st["activity_days"]);
+            println!("  Readiness days:  {}", st["readiness_days"]);
+            println!("  SpO2 days:       {}", st["spo2_days"]);
+            println!("  Stress days:     {}", st["stress_days"]);
+            println!("  HR samples:      {}", st["hr_samples"]);
+            if let Some(src) = st["last_source_name"].as_str() {
+                println!("  Last source:     {src}");
+            }
+        } else {
+            println!("No Oura Cloud history imported yet.");
+            println!("Usage: oura import <PATH-TO-ZIP-OR-CSV-OR-JSON>");
+            println!("       oura import --status | --clear");
+        }
+        return Ok(());
+    }
+
+    let import_path = path.unwrap();
+    let report = cloud_import::import_oura_cloud_path(db, import_path)?;
+    let st = cloud_import::cloud_import_status(db);
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&report.to_json(st))?);
+    } else {
+        println!(
+            "Imported Oura Cloud history from {} ({} files scanned, {} imported):",
+            report.source_name, report.files_scanned, report.files_imported
+        );
+        println!("  Sleep sessions:  {}", report.sleep_sessions);
+        println!("  Activity days:   {}", report.activity_days);
+        println!("  Readiness days:  {}", report.readiness_days);
+        println!("  SpO2 days:       {}", report.spo2_days);
+        println!("  Stress days:     {}", report.stress_days);
+        println!("  HR samples:      {}", report.hr_samples);
+        if let (Some(s), Some(e)) = (&report.date_start, &report.date_end) {
+            println!("  Date range:      {s} to {e}");
+        }
+        if report.profile_updated {
+            println!("  Profile:         prefilled profile.json from personalinfo");
+        }
+        for w in &report.warnings {
+            println!("  Warning:         {w}");
+        }
+        println!(
+            "Stored in {}. BLE ring recordings always take precedence on overlapping dates.",
+            cloud_import::cloud_history_path(db).display()
+        );
+    }
     Ok(())
 }

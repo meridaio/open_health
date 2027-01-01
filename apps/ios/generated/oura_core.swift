@@ -1484,6 +1484,27 @@ public func backupDatabase(dbPath: String, destPath: String)throws  -> UInt64 {
 })
 }
 /**
+ * Remove all imported Oura Cloud history (`oura_cloud_history.db`) beside `db_path`.
+ * Leaves the synced BLE ring database (`oura.db`) untouched.
+ */
+public func clearOuraCloud(dbPath: String)throws  -> Bool {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeSyncError.lift) {
+    uniffi_oura_core_fn_func_clear_oura_cloud(
+        FfiConverterString.lower(dbPath),$0
+    )
+})
+}
+/**
+ * Current status of imported Oura Cloud history beside `db_path`, as JSON.
+ */
+public func cloudImportStatusJson(dbPath: String) -> String {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_oura_core_fn_func_cloud_import_status_json(
+        FfiConverterString.lower(dbPath),$0
+    )
+})
+}
+/**
  * Build/version string — a trivial call to validate the FFI round-trip.
  */
 public func coreVersion() -> String {
@@ -1555,6 +1576,21 @@ public func hourlyHrJson(dbPath: String, tzOffset: Int64, days: UInt32) -> Strin
         FfiConverterString.lower(dbPath),
         FfiConverterInt64.lower(tzOffset),
         FfiConverterUInt32.lower(days),$0
+    )
+})
+}
+/**
+ * Import historical Oura Cloud exports (Membership Hub `.zip`/folder, daily Trends `.csv`,
+ * or Oura API v2 `.json`) into the sidecar `oura_cloud_history.db` beside `db_path`.
+ *
+ * Real BLE ring recordings in `oura.db` always take precedence on overlapping dates.
+ * Returns a JSON report with imported counts, date range, warnings, and updated status.
+ */
+public func importOuraCloud(dbPath: String, importPath: String)throws  -> String {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeSyncError.lift) {
+    uniffi_oura_core_fn_func_import_oura_cloud(
+        FfiConverterString.lower(dbPath),
+        FfiConverterString.lower(importPath),$0
     )
 })
 }
@@ -1654,6 +1690,12 @@ private var initializationResult: InitializationResult = {
     if (uniffi_oura_core_checksum_func_backup_database() != 40677) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_oura_core_checksum_func_clear_oura_cloud() != 29305) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_oura_core_checksum_func_cloud_import_status_json() != 99) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_oura_core_checksum_func_core_version() != 24695) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -1667,6 +1709,9 @@ private var initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_oura_core_checksum_func_hourly_hr_json() != 21410) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_oura_core_checksum_func_import_oura_cloud() != 34867) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_oura_core_checksum_func_quick_summary_json() != 3685) {

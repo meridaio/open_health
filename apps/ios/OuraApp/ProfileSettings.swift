@@ -242,6 +242,18 @@ struct ProfileSettingsView: View {
                 } footer: {
                     Text("Exports sleep stages, heart rate, HRV, resting HR, steps, active calories, and distance. Data stays on this iPhone.")
                 }
+
+                Section {
+                    NavigationLink {
+                        CloudImportView(onChanged: onSaved)
+                    } label: {
+                        Label("Import Oura Cloud history", systemImage: "icloud.and.arrow.down")
+                    }
+                } header: {
+                    Text("Historical data")
+                } footer: {
+                    Text("Bring in past sleep, HRV, resting HR, and activity from an Oura Membership Hub ZIP, daily Trends CSV, or API v2 JSON. Live ring syncs always take precedence on overlapping dates.")
+                }
             }
             .scrollContentBackground(.hidden)
             .background(Obs.canvas.ignoresSafeArea())
