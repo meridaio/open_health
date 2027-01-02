@@ -930,9 +930,13 @@ struct RootView: View {
 
     /// New ring events invalidate every derived view.
     private func refreshAfterSync(_ report: SyncReport) {
-        guard report.inserted > 0 else { return }
-        load(force: true, clearCurrent: false)
-        BackupManager.shared.triggerAutoBackupIfHome(reason: "ring sync")
+        if report.inserted > 0 {
+            load(force: true, clearCurrent: false)
+            BackupManager.shared.triggerAutoBackupIfHome(reason: "ring sync")
+        } else if let s, s.error == nil {
+            WidgetSync.refresh(summary: s, lastSyncAt: ring.lastSuccessfulSyncAt)
+            NotificationManager.shared.evaluate(summary: s)
+        }
     }
 
     private func requestAutomaticSync() {
@@ -988,6 +992,8 @@ struct RootView: View {
                         s = full
                         SummaryCache.save(full)
                         HealthExport.shared.push(full)
+                        WidgetSync.refresh(summary: full, lastSyncAt: ring.lastSuccessfulSyncAt)
+                        NotificationManager.shared.evaluate(summary: full)
                     } else if s == nil { s = full }
                 }
                 isRefreshingSummary = false

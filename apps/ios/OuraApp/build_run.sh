@@ -24,7 +24,7 @@ xcrun -sdk iphonesimulator clang -std=c11 -O1 -target "$TRIPLE" \
 # every app source, the same set project.yml picks up
 SOURCES=()
 while IFS= read -r f; do SOURCES+=("$f"); done \
-    < <(find "$APPDIR" -name '*.swift' -not -path "$APPDIR/Tests/*" -not -path "$BUILD/*" | sort)
+    < <(find "$APPDIR" -name '*.swift' -not -path "$APPDIR/Tests/*" -not -path "$BUILD/*" -not -path "$APPDIR/Widgets/*" | sort)
 xcrun -sdk iphonesimulator swiftc \
     -target "$TRIPLE" -parse-as-library \
     -I "$GEN/headers" \

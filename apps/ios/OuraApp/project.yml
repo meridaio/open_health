@@ -16,10 +16,10 @@ settings:
   base:
     MARKETING_VERSION: "0.1.3"
     CURRENT_PROJECT_VERSION: "43"
-    PRODUCT_BUNDLE_IDENTIFIER: io.merida.openoura
+    APP_BUNDLE_ID: io.merida.openoura
+    PRODUCT_BUNDLE_IDENTIFIER: "$(APP_BUNDLE_ID)"
     TARGETED_DEVICE_FAMILY: "1"   # iPhone only (no iPad multitasking orientation reqs)
     CODE_SIGN_STYLE: Automatic
-    CODE_SIGN_ENTITLEMENTS: OuraApp.entitlements
     DEVELOPMENT_TEAM: "BQ6Z84B8L5"
     # Xcode's current project recommendations. There are no target shell-script
     # phases, so sandboxing is safe; generated symbols are opt-in conveniences
@@ -37,6 +37,8 @@ targets:
       base:
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: OuraApp.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: "$(APP_BUNDLE_ID)"
         SWIFT_EMIT_LOC_STRINGS: YES
         STRING_CATALOG_GENERATE_SYMBOLS: YES
         TARGETED_DEVICE_FAMILY: "1"   # iPhone-only (target-level, overrides xcodegen's 1,2 default)
@@ -45,7 +47,9 @@ targets:
       - path: .
         group: App   # required: without it xcodegen drops the files' group from the project
         includes: ["**/*.swift", "**/*.c", "**/*.h"]
-        excludes: ["Tests/**", "build/**"]
+        excludes: ["Tests/**", "build/**", "Widgets/**", "Shared/**"]
+      - path: Shared
+        includes: ["**/*.swift"]
       - path: Assets.xcassets
       - path: ../generated/oura_core.swift
     dependencies:
@@ -53,9 +57,38 @@ targets:
       - sdk: CoreLocation.framework
       - sdk: MapKit.framework
       - sdk: Network.framework
+      - sdk: WidgetKit.framework
+      - sdk: ActivityKit.framework
+      - sdk: UserNotifications.framework
+      - target: TracenWidgets
+        embed: true
       # Rust core (static lib in an xcframework): link, don't embed
       - framework: ../OuraCore.xcframework
         embed: false
+
+  TracenWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    settings:
+      base:
+        INFOPLIST_FILE: Widgets/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: Widgets/TracenWidgets.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: "$(APP_BUNDLE_ID).widgets"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        SWIFT_EMIT_LOC_STRINGS: NO
+        TARGETED_DEVICE_FAMILY: "1"
+    sources:
+      - path: Widgets
+        includes: ["**/*.swift"]
+      - path: Shared
+        includes: ["**/*.swift"]
+    dependencies:
+      - sdk: SwiftUI.framework
+      - sdk: WidgetKit.framework
+      - sdk: ActivityKit.framework
 
   OuraAppTests:
     type: bundle.unit-test
@@ -67,12 +100,14 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: "$(APP_BUNDLE_ID).tests"
 
 schemes:
   OuraApp:
     build:
       targets:
         OuraApp: all
+        TracenWidgets: all
     test:
       targets: [OuraAppTests]
     run:

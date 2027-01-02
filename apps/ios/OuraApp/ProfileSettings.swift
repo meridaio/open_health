@@ -98,6 +98,7 @@ struct ProfileSettingsView: View {
     @State private var importing = false
     @State private var message: String?
     @ObservedObject private var health = HealthExport.shared
+    @ObservedObject private var notifications = NotificationManager.shared
     /// Display-only, so it applies immediately (like the Apple Health toggle) rather
     /// than on Save: no profile write or model refresh for a units change.
     @AppStorage(UnitSystem.storageKey) private var units: UnitSystem = .deviceDefault
@@ -106,6 +107,44 @@ struct ProfileSettingsView: View {
     init(profile: Profile?, onSaved: @escaping () -> Void) {
         _profile = State(initialValue: EditableProfile(profile))
         self.onSaved = onSaved
+    }
+
+    private enum WindDownMode: String, CaseIterable, Identifiable {
+        case before30 = "30 min before"
+        case before60 = "60 min before"
+        case custom = "Custom"
+        var id: String { rawValue }
+    }
+
+    private var windDownMode: Binding<WindDownMode> {
+        Binding(
+            get: {
+                if notifications.windDownUseCustomTime { return .custom }
+                return notifications.windDownOffsetMinutes == 60 ? .before60 : .before30
+            },
+            set: { mode in
+                let cached = SummaryCache.load()
+                switch mode {
+                case .before30: notifications.setWindDownOffsetMinutes(30, summary: cached)
+                case .before60: notifications.setWindDownOffsetMinutes(60, summary: cached)
+                case .custom: notifications.setWindDownUseCustomTime(true, summary: cached)
+                }
+            }
+        )
+    }
+
+    private var windDownCustomDate: Binding<Date> {
+        Binding(
+            get: {
+                let start = Calendar.current.startOfDay(for: Date())
+                return Calendar.current.date(byAdding: .minute, value: notifications.windDownCustomMinutes, to: start) ?? start
+            },
+            set: { date in
+                let comps = Calendar.current.dateComponents([.hour, .minute], from: date)
+                let minutes = (comps.hour ?? 22) * 60 + (comps.minute ?? 0)
+                notifications.setWindDownCustomMinutes(minutes, summary: SummaryCache.load())
+            }
+        )
     }
 
     // Height/weight stay stored in cm/kg; the bindings below present them in the
@@ -241,6 +280,57 @@ struct ProfileSettingsView: View {
                     Text("Apple Health")
                 } footer: {
                     Text("Exports sleep stages, heart rate, HRV, resting HR, steps, active calories, and distance. Data stays on this iPhone.")
+                }
+
+                Section {
+                    Toggle("Pre-bedtime battery alert", isOn: Binding(
+                        get: { notifications.lowBatteryEnabled },
+                        set: { notifications.setLowBatteryEnabled($0, summary: SummaryCache.load()) }
+                    ))
+                    if notifications.lowBatteryEnabled {
+                        Picker("Low battery threshold", selection: Binding(
+                            get: { notifications.lowBatteryThreshold },
+                            set: { notifications.setLowBatteryThreshold($0, summary: SummaryCache.load()) }
+                        )) {
+                            ForEach(NotificationPreferences.batteryThresholdChoices, id: \.self) { pct in
+                                Text("\(pct)%").tag(pct)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+
+                    Toggle("Bedtime wind-down reminder", isOn: Binding(
+                        get: { notifications.windDownEnabled },
+                        set: { notifications.setWindDownEnabled($0, summary: SummaryCache.load()) }
+                    ))
+                    if notifications.windDownEnabled {
+                        Picker("Wind-down timing", selection: windDownMode) {
+                            ForEach(WindDownMode.allCases) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
+                        if notifications.windDownUseCustomTime {
+                            DatePicker("Reminder time", selection: windDownCustomDate, displayedComponents: .hourAndMinute)
+                        }
+                    }
+
+                    Toggle("Symptom Radar alert", isOn: Binding(
+                        get: { notifications.symptomAlertEnabled },
+                        set: { notifications.setSymptomAlertEnabled($0, summary: SummaryCache.load()) }
+                    ))
+
+                    if !notifications.status.isEmpty {
+                        Text(notifications.status).font(.footnote).foregroundStyle(Obs.ink2)
+                    }
+                } header: {
+                    Text("Notifications")
+                } footer: {
+                    Text("All alerts are local and off by default. Battery alerts fire 90 minutes before your typical bedtime (or 21:00) and cancel automatically once your ring charges above the threshold.")
+                }
+            }
+            .onChange(of: units) { _, newUnits in
+                if let cached = SummaryCache.load() {
+                    WidgetSync.refresh(summary: cached, units: newUnits)
                 }
             }
             .scrollContentBackground(.hidden)

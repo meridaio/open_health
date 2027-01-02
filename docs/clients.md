@@ -229,6 +229,21 @@ recovery — which is why Oura's own app has no per-night HRV trend either.
   exported to Apple Health.
 - **Home server backup**: encrypted backup to `crates/oura-backup-server`
   (`BackupManager.swift`, `BackupSettingsView.swift`).
+- **Home & Lock Screen widgets** (`TracenWidgets` extension, `Shared/WidgetSnapshot.swift`,
+  `WidgetBridge.swift`): WidgetKit Readiness & Vitals (`.systemSmall`, `.systemMedium`,
+  `.accessoryRectangular`, `.accessoryInline`), Last Night Sleep with a compact stepped
+  hypnogram (`.systemMedium`), and Lock Screen circular gauges for Readiness and Ring Battery
+  (`.accessoryCircular`), backed by the App Group container (`group.$(APP_BUNDLE_ID)`) with
+  `UserDefaults.standard` fallback when unprovisioned.
+- **Run Live Activity & Dynamic Island** (`Shared/RunActivityAttributes.swift`,
+  `RunLiveActivityController.swift`, `Widgets/RunLiveActivityWidget.swift`): ActivityKit
+  Lock Screen banner and Dynamic Island layouts for active outdoor and indoor runs, with
+  throttled updates (~3 s) and immediate pause/resume/split transitions.
+- **Smart local notifications** (`NotificationManager.swift`, `ProfileSettings.swift`):
+  opt-in on-device alerts (off by default) for pre-bedtime low ring battery (15%/20%/25%,
+  90 min before typical bedtime or 21:00, auto-cancelled once charged above threshold),
+  bedtime wind-down reminders (30/60 min before bedtime or custom time), and once-daily
+  Symptom Radar alerts.
 
 When you close one of these gaps, update this section.
 
